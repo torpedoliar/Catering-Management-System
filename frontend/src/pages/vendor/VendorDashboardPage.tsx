@@ -50,6 +50,8 @@ interface Canteen {
     location: string | null;
 }
 
+type VendorShiftCellStatus = 'open' | 'fixed' | 'passed';
+
 interface DayData {
     date: string;
     dayName: string;
@@ -58,9 +60,62 @@ interface DayData {
     holidayName: string | null;
     isPast: boolean;
     byShift: Record<string, { ordered: number; pickedUp: number; noShow: number; cancelled: number }>;
+    shiftStatus?: Record<string, VendorShiftCellStatus>;
+    menuByShift?: Record<string, string[]>;
     byCanteen: Record<string, { ordered: number; location: string | null }>;
     byCanteenShift: Record<string, Record<string, number>>;
     total: number;
+}
+
+const CELL_STATUS_META: Record<
+    VendorShiftCellStatus,
+    {
+        label: string;
+        shortLabel: string;
+        description: string;
+        cellClass: string;
+        dotClass: string;
+        badgeClass: string;
+    }
+> = {
+    fixed: {
+        label: 'Fix order (sudah cut-off)',
+        shortLabel: 'Fix order',
+        description: 'Batas waktu pesan sudah lewat dan jam makan belum selesai — jumlah porsi sudah final.',
+        cellClass: 'bg-[#dcfce7] text-[#15803d] border border-[#86efac]',
+        dotClass: 'bg-[#16a34a]',
+        badgeClass: 'bg-[#dcfce7] text-[#15803d] border border-[#86efac]',
+    },
+    open: {
+        label: 'Belum cut-off',
+        shortLabel: 'Belum cut-off',
+        description: 'Batas waktu pesan belum lewat — jumlah order masih dapat bertambah atau dibatalkan.',
+        cellClass: 'bg-[#fffbeb] text-[#b45309] border border-[#fde68a]',
+        dotClass: 'bg-[#f59e0b]',
+        badgeClass: 'bg-[#fffbeb] text-[#b45309] border border-[#fde68a]',
+    },
+    passed: {
+        label: 'Shift sudah lewat',
+        shortLabel: 'Sudah lewat',
+        description: 'Waktu pengambilan makan / istirahat pada shift ini telah selesai.',
+        cellClass: 'bg-[#e2e8f0]/80 text-[#475569] border border-[#cbd5e1]',
+        dotClass: 'bg-[#64748b]',
+        badgeClass: 'bg-[#e2e8f0]/80 text-[#475569] border border-[#cbd5e1]',
+    },
+};
+
+function getGroupCellStatus(day: DayData, group: ShiftGroup): VendorShiftCellStatus | 'holiday' {
+    if (day.isHoliday) return 'holiday';
+    const statuses = group.shiftIds
+        .map((id) => day.shiftStatus?.[id])
+        .filter((s): s is VendorShiftCellStatus => !!s);
+
+    if (statuses.length === 0) {
+        return day.isPast ? 'passed' : 'open';
+    }
+    if (statuses.every((s) => s === 'passed')) return 'passed';
+    if (statuses.every((s) => s !== 'open')) return 'fixed';
+    return 'open';
 }
 
 interface WeeklyData {
@@ -163,33 +218,32 @@ export default function VendorDashboardPage() {
     const shiftGroups = useMemo(() => (data ? groupShiftsByBreakTime(data.shifts) : []), [data]);
     const todayKey = getLocalDateString();
 
-    const exportToCsv = () => {
+    const exportToExcel = async () => {
         if (!data) return;
-        toast.loading('Menyiapkan ekspor…', { id: 'vendor-export' });
+        toast.loading('Menyiapkan file Excel…', { id: 'vendor-export' });
         try {
-            let csv = `Rekap Mingguan - Minggu ${data.week} ${data.year}\n`;
-            csv += `Periode: ${data.weekStart} s/d ${data.weekEnd}\n\n`;
-            csv += 'Hari,Tanggal';
-            shiftGroups.forEach((g) => {
-                csv += `,${g.label}`;
+            const params = new URLSearchParams({
+                week: String(data.week),
+                year: String(data.year),
             });
-            csv += ',Total\n';
-            data.dailyData.forEach((day) => {
-                csv += `${day.dayName},${day.date}`;
-                shiftGroups.forEach((g) => {
-                    const tot = g.shiftIds.reduce((s, id) => s + (day.byShift[id]?.ordered || 0), 0);
-                    csv += `,${tot}`;
-                });
-                csv += `,${day.total}\n`;
+            if (activeCanteenTab !== 'all') {
+                params.append('canteenId', activeCanteenTab);
+            }
+            const res = await api.get(`/api/vendor/weekly-summary/export?${params}`, {
+                responseType: 'blob',
             });
-            const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+            const blob = new Blob([res.data], {
+                type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            });
+            const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
-            link.href = URL.createObjectURL(blob);
-            link.download = `rekap-minggu-${data.week}-${data.year}.csv`;
+            link.href = url;
+            link.download = `rekap-vendor-minggu-${data.week}-${data.year}.xlsx`;
             link.click();
-            toast.success('Ekspor berhasil', { id: 'vendor-export' });
+            URL.revokeObjectURL(url);
+            toast.success('Ekspor Excel berhasil', { id: 'vendor-export' });
         } catch {
-            toast.error('Ekspor gagal', { id: 'vendor-export' });
+            toast.error('Ekspor Excel gagal', { id: 'vendor-export' });
         }
     };
 
@@ -289,7 +343,7 @@ export default function VendorDashboardPage() {
                             </button>
                         </div>
 
-                        <Button variant="primary" onClick={exportToCsv} disabled={!data}>
+                        <Button variant="primary" onClick={exportToExcel} disabled={!data}>
                             Ekspor Excel
                         </Button>
                     </>
@@ -314,6 +368,30 @@ export default function VendorDashboardPage() {
                                 onChange={setActiveCanteenTab}
                                 layoutId="vendor-canteen-tab"
                             />
+                        </div>
+
+                        {/* Color Status Legend */}
+                        <div
+                            aria-label="Keterangan warna status shift"
+                            className="px-4 py-3 bg-[#fafaf9] border-t border-b border-[#f0efed] flex flex-wrap items-center gap-x-5 gap-y-2 text-[12px]"
+                        >
+                            <span className="font-bold text-[#44403c]">Keterangan warna:</span>
+                            {(['fixed', 'open', 'passed'] as VendorShiftCellStatus[]).map((statusKey) => {
+                                const meta = CELL_STATUS_META[statusKey];
+                                return (
+                                    <div key={statusKey} className="inline-flex items-center gap-2">
+                                        <span
+                                            className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-bold ${meta.badgeClass}`}
+                                        >
+                                            <span className={`w-2 h-2 rounded-full ${meta.dotClass}`} aria-hidden="true" />
+                                            {meta.label}
+                                        </span>
+                                        <span className="text-[#78716c] hidden xl:inline">
+                                            — {meta.description}
+                                        </span>
+                                    </div>
+                                );
+                            })}
                         </div>
 
                         <div className="overflow-x-auto">
@@ -361,12 +439,47 @@ export default function VendorDashboardPage() {
                                                 </td>
                                                 {shiftGroups.map((g) => {
                                                     const val = getCellCount(day, g);
+                                                    const cellStatus = getGroupCellStatus(day, g);
+                                                    const statusMeta =
+                                                        cellStatus === 'holiday' ? null : CELL_STATUS_META[cellStatus];
+                                                    const menuNames = Array.from(
+                                                        new Set(
+                                                            g.shiftIds.flatMap((id) => day.menuByShift?.[id] || [])
+                                                        )
+                                                    );
+                                                    const menuSummary = menuNames.join(', ');
+
                                                     return (
                                                         <td
                                                             key={g.key}
-                                                            className="px-4 py-[11px] text-right tabular-nums text-[#1c1917]"
+                                                            className="px-3 py-2 text-right tabular-nums align-top"
+                                                            title={
+                                                                statusMeta
+                                                                    ? `${g.label} · ${statusMeta.label}: ${statusMeta.description}${menuSummary ? `\nMenu: ${menuSummary}` : ''}`
+                                                                    : day.holidayName || 'Hari libur'
+                                                            }
                                                         >
-                                                            {val > 0 ? val.toLocaleString('id-ID') : '–'}
+                                                            {statusMeta ? (
+                                                                <div
+                                                                    className={`inline-flex flex-col items-end justify-center min-w-[104px] max-w-[170px] px-2.5 py-1.5 rounded-[9px] transition-colors ${statusMeta.cellClass}`}
+                                                                >
+                                                                    <span className="text-[14px] font-extrabold leading-tight">
+                                                                        {val > 0 ? val.toLocaleString('id-ID') : '–'}
+                                                                    </span>
+                                                                    <span className="text-[10px] font-semibold leading-tight mt-0.5 opacity-90">
+                                                                        {statusMeta.shortLabel}
+                                                                    </span>
+                                                                    {menuSummary && (
+                                                                        <span className="text-[10px] leading-tight mt-0.5 opacity-80 truncate max-w-full font-normal">
+                                                                            {menuSummary}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            ) : (
+                                                                <span className="text-[#a8a29e]">
+                                                                    {val > 0 ? val.toLocaleString('id-ID') : '–'}
+                                                                </span>
+                                                            )}
                                                         </td>
                                                     );
                                                 })}
@@ -393,9 +506,13 @@ export default function VendorDashboardPage() {
                             </table>
                         </div>
 
-                        <p className="m-0 px-4 py-2.5 text-[12px] text-[#78716c] border-t border-[#f0efed]">
-                            Hari yang sudah lewat menampilkan jumlah yang benar-benar dimasak. Angka berubah sampai batas pesan tiap shift.
-                        </p>
+                        <div className="px-4 py-3 text-[12px] text-[#78716c] border-t border-[#f0efed] space-y-1">
+                            <p className="m-0">
+                                <b className="text-[#15803d]">Hijau (Fix order):</b> sudah lewat cut-off &amp; siap/sedang dimasak.{' '}
+                                <b className="text-[#b45309]">Kuning (Belum cut-off):</b> jumlah masih bisa berubah.{' '}
+                                <b className="text-[#475569]">Abu-abu (Shift sudah lewat):</b> jam pengambilan makan / istirahat sudah selesai.
+                            </p>
+                        </div>
                     </Card>
                 </>
             )}

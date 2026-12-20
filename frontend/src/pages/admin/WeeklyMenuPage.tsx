@@ -12,6 +12,7 @@ import {
     Image as ImageIcon,
     Search,
     Check,
+    Star,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../contexts/AuthContext';
@@ -46,6 +47,8 @@ interface MenuItem {
     category: string | null;
     vendor: Vendor;
     vendorId: string;
+    avgRating?: number | null;
+    ratingCount?: number;
 }
 
 interface DayMenu {
@@ -888,7 +891,18 @@ export default function WeeklyMenuPage() {
                                                 <span className="text-[11px] text-[#78716c] truncate">
                                                     {item.vendor.name}
                                                 </span>
-                                                {item.category && <Badge variant="neutral">{item.category}</Badge>}
+                                                <div className="flex items-center gap-1 flex-shrink-0">
+                                                    {item.ratingCount && item.ratingCount > 0 && item.avgRating !== null && item.avgRating !== undefined && (
+                                                        <span
+                                                            title={`Rata-rata ${item.avgRating} dari ${item.ratingCount} ulasan`}
+                                                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#fffbeb] text-[#92400e] text-[10.5px] font-bold tabular-nums"
+                                                        >
+                                                            <Star className="w-3 h-3 fill-[#f59e0b] text-[#f59e0b]" aria-hidden="true" />
+                                                            {item.avgRating.toFixed(1)}
+                                                        </span>
+                                                    )}
+                                                    {item.category && <Badge variant="neutral">{item.category}</Badge>}
+                                                </div>
                                             </div>
                                             <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                                                 <button

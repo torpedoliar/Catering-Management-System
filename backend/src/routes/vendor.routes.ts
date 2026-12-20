@@ -1,7 +1,22 @@
 import { Router, Response } from 'express';
+import ExcelJS from 'exceljs';
 import { prisma } from '../lib/prisma';
 import { AuthRequest, authMiddleware, vendorMiddleware } from '../middleware/auth.middleware';
-import { getNow } from '../services/time.service';
+import {
+    getNow,
+    isPastCutoffForDate,
+    getWeekStart,
+    getWeeklyCutoffTime,
+} from '../services/time.service';
+import { getCachedSettings } from '../services/cache.service';
+import {
+    calculateShiftStartDateTime,
+    calculateShiftEndDateTime,
+    resolveBreakTimeForDay,
+    calculateBreakWindow,
+    isOvernightShift,
+    ShiftWithBreakTime,
+} from '../utils/shift-utils';
 
 const router = Router();
 
@@ -62,6 +77,74 @@ function getWeekDates(week: number, year: number): { start: Date; end: Date; dat
 
 const dayNames = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 
+export type VendorShiftCellStatus = 'open' | 'fixed' | 'passed';
+
+/**
+ * Determine the operational status of a (date, shift) cell for the vendor recap:
+ * - 'passed': meal pickup/break window (or shift end if no break time) has already passed
+ * - 'fixed': cutoff has passed (order count is locked/final), meal pickup has not finished yet
+ * - 'open': cutoff has not passed yet (employees can still order/cancel)
+ */
+export function getVendorShiftCellStatus(
+    orderDate: Date,
+    shift: ShiftWithBreakTime,
+    now: Date,
+    settings: {
+        cutoffMode?: string | null;
+        cutoffDays?: number | null;
+        cutoffHours?: number | null;
+        weeklyCutoffDay?: number | null;
+        weeklyCutoffHour?: number | null;
+        weeklyCutoffMinute?: number | null;
+    } | null
+): VendorShiftCellStatus {
+    const dayStart = new Date(orderDate);
+    dayStart.setHours(0, 0, 0, 0);
+
+    const shiftStart = calculateShiftStartDateTime(dayStart, shift);
+    const shiftEnd = calculateShiftEndDateTime(dayStart, shift);
+
+    const overnight = isOvernightShift(shift.startTime, shift.endTime);
+    const breakRefDate = overnight ? new Date(dayStart.getTime() + 86_400_000) : dayStart;
+    const resolvedBreak = resolveBreakTimeForDay(shift, breakRefDate);
+    const breakWindow = calculateBreakWindow(
+        dayStart,
+        {
+            ...shift,
+            breakStartTime: resolvedBreak.breakStartTime,
+            breakEndTime: resolvedBreak.breakEndTime,
+        },
+        shiftStart,
+        shiftEnd
+    );
+
+    const effectiveEnd = breakWindow ? breakWindow.breakEnd : shiftEnd;
+    if (now > effectiveEnd) {
+        return 'passed';
+    }
+
+    const cutoffMode = settings?.cutoffMode || 'per-shift';
+    let isPastCutoff = false;
+    if (cutoffMode === 'weekly') {
+        const targetWeekStart = getWeekStart(dayStart);
+        const prevWeekStart = new Date(targetWeekStart);
+        prevWeekStart.setDate(prevWeekStart.getDate() - 7);
+        const cutoffTime = getWeeklyCutoffTime(
+            prevWeekStart,
+            settings?.weeklyCutoffDay ?? 5,
+            settings?.weeklyCutoffHour ?? 17,
+            settings?.weeklyCutoffMinute ?? 0
+        );
+        isPastCutoff = now >= cutoffTime;
+    } else {
+        const cutoffDays = settings?.cutoffDays ?? 0;
+        const cutoffHours = settings?.cutoffHours ?? 6;
+        isPastCutoff = isPastCutoffForDate(dayStart, shift.startTime, cutoffDays, cutoffHours).isPast;
+    }
+
+    return isPastCutoff ? 'fixed' : 'open';
+}
+
 /**
  * GET /api/vendor/weekly-summary
  * Get weekly order summary for vendor dashboard
@@ -96,7 +179,7 @@ router.get('/weekly-summary', authMiddleware, vendorMiddleware, async (req: Auth
         // Fetch all required data in parallel. Canteen list is unscoped —
         // admin operations spread orders across all canteens and the
         // vendor needs the full list for the breakdown.
-        const [shifts, canteens, holidays] = await Promise.all([
+        const [shifts, canteens, holidays, settings, weeklyMenus] = await Promise.all([
             prisma.shift.findMany({
                 where: { isActive: true },
                 orderBy: { startTime: 'asc' },
@@ -113,6 +196,13 @@ router.get('/weekly-summary', authMiddleware, vendorMiddleware, async (req: Auth
                     isActive: true
                 },
                 select: { date: true, name: true, shiftId: true }
+            }),
+            getCachedSettings(),
+            prisma.weeklyMenu.findMany({
+                where: { weekNumber: week, year },
+                include: {
+                    menuItem: { select: { name: true } }
+                }
             })
         ]);
 
@@ -151,8 +241,12 @@ router.get('/weekly-summary', authMiddleware, vendorMiddleware, async (req: Auth
                 o.orderDate.toISOString().split('T')[0] === dateStr
             );
 
-            // Group by shift
+            // Group by shift + compute operational status & menu names per shift
+            const dayOfWeek = date.getDay();
+            const dayWeeklyMenus = weeklyMenus.filter(m => m.dayOfWeek === dayOfWeek);
             const byShift: Record<string, { ordered: number; pickedUp: number; noShow: number; cancelled: number }> = {};
+            const shiftStatus: Record<string, VendorShiftCellStatus> = {};
+            const menuByShift: Record<string, string[]> = {};
             shifts.forEach(s => {
                 const shiftOrders = dayOrders.filter(o => o.shiftId === s.id);
                 byShift[s.id] = {
@@ -161,6 +255,12 @@ router.get('/weekly-summary', authMiddleware, vendorMiddleware, async (req: Auth
                     noShow: shiftOrders.filter(o => o.status === 'NO_SHOW').length,
                     cancelled: shiftOrders.filter(o => o.status === 'CANCELLED').length
                 };
+                shiftStatus[s.id] = getVendorShiftCellStatus(date, s, now, settings);
+                const specific = dayWeeklyMenus.filter(m => m.shiftId === s.id);
+                const matched = specific.length > 0
+                    ? specific
+                    : dayWeeklyMenus.filter(m => m.shiftId === null);
+                menuByShift[s.id] = Array.from(new Set(matched.map(m => m.menuItem.name)));
             });
 
             // Group by canteen
@@ -206,6 +306,8 @@ router.get('/weekly-summary', authMiddleware, vendorMiddleware, async (req: Auth
                 holidayName: holidayMap[dateStr] || null,
                 isPast: date < now,
                 byShift,
+                shiftStatus,
+                menuByShift,
                 byCanteen,
                 byCanteenShift,
                 total
@@ -256,6 +358,224 @@ router.get('/weekly-summary', authMiddleware, vendorMiddleware, async (req: Auth
     } catch (error) {
         console.error('Vendor weekly summary error:', error);
         res.status(500).json({ error: 'Failed to get weekly summary' });
+    }
+});
+
+/**
+ * GET /api/vendor/weekly-summary/export
+ * Export weekly vendor order summary as formatted Excel (.xlsx) with status colors and menu names
+ */
+router.get('/weekly-summary/export', authMiddleware, vendorMiddleware, async (req: AuthRequest, res: Response) => {
+    try {
+        const isVendor = req.user?.role === 'VENDOR';
+        const vendorId = req.user?.vendorId;
+        if (isVendor && !vendorId) {
+            return res.status(403).json({ error: 'FORBIDDEN', message: 'Vendor account is not bound to a vendor' });
+        }
+
+        const now = getNow();
+        const week = parseInt(req.query.week as string) || getWeekNumber(now);
+        const year = parseInt(req.query.year as string) || now.getFullYear();
+        const canteenId = typeof req.query.canteenId === 'string' && req.query.canteenId !== 'all'
+            ? req.query.canteenId
+            : undefined;
+
+        const { start, end, dates } = getWeekDates(week, year);
+
+        const [shifts, canteens, holidays, settings, weeklyMenus, orders] = await Promise.all([
+            prisma.shift.findMany({
+                where: { isActive: true },
+                orderBy: { startTime: 'asc' },
+                select: { id: true, name: true, startTime: true, endTime: true, breakStartTime: true, breakEndTime: true, hasSpecialDayBreaks: true, dayBreaks: { select: { dayOfWeek: true, breakStartTime: true, breakEndTime: true } } }
+            }),
+            prisma.canteen.findMany({
+                where: { isActive: true },
+                orderBy: { name: 'asc' },
+                select: { id: true, name: true }
+            }),
+            prisma.holiday.findMany({
+                where: { date: { gte: start, lte: end }, isActive: true },
+                select: { date: true, name: true }
+            }),
+            getCachedSettings(),
+            prisma.weeklyMenu.findMany({
+                where: { weekNumber: week, year },
+                include: { menuItem: { select: { name: true } } }
+            }),
+            prisma.order.findMany({
+                where: {
+                    orderDate: { gte: start, lte: end },
+                    status: { not: 'CANCELLED' },
+                    ...(canteenId ? { canteenId } : {})
+                },
+                select: { orderDate: true, shiftId: true }
+            })
+        ]);
+
+        // Group shifts by break window (matches VendorDashboardPage)
+        const groupMap = new Map<string, typeof shifts>();
+        shifts.forEach(s => {
+            const key = s.breakStartTime && s.breakEndTime ? `${s.breakStartTime}–${s.breakEndTime}` : `_shift_${s.id}`;
+            const list = groupMap.get(key) || [];
+            list.push(s);
+            groupMap.set(key, list);
+        });
+        const shiftGroups = Array.from(groupMap.entries())
+            .map(([key, list]) => ({
+                key,
+                label: key.startsWith('_shift_') ? list[0].name : `${key} (${list.map(s => s.name).join(' / ')})`,
+                shifts: list
+            }))
+            .sort((a, b) => a.shifts[0].startTime.localeCompare(b.shifts[0].startTime));
+
+        const holidayMap: Record<string, string> = {};
+        holidays.forEach(h => {
+            holidayMap[h.date.toISOString().split('T')[0]] = h.name;
+        });
+
+        const canteenLabel = canteenId
+            ? (canteens.find(c => c.id === canteenId)?.name || 'Kantin Terpilih')
+            : 'Semua Kantin';
+
+        const workbook = new ExcelJS.Workbook();
+        const sheet = workbook.addWorksheet(`Rekap Minggu ${week}`);
+
+        // Title rows
+        sheet.addRow([`Rekap Order Makanan — Minggu ${week}, ${year}`]);
+        sheet.getRow(1).font = { bold: true, size: 14 };
+        sheet.addRow([`Periode: ${start.toISOString().split('T')[0]} s/d ${end.toISOString().split('T')[0]} · Kantin: ${canteenLabel}`]);
+        sheet.getRow(2).font = { italic: true, color: { argb: 'FF57534E' } };
+        sheet.addRow([]);
+
+        // Header row
+        const headers = ['Hari', 'Tanggal', ...shiftGroups.map(g => g.label), 'Total'];
+        const headerRow = sheet.addRow(headers);
+        headerRow.font = { bold: true, color: { argb: 'FF1C1917' } };
+        headerRow.eachCell(cell => {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF5F5F4' } };
+            cell.border = {
+                top: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+                bottom: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+                left: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+                right: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+            };
+            cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+        });
+
+        const statusStyle: Record<VendorShiftCellStatus, { fill: string; font: string; text: string }> = {
+            fixed: { fill: 'FFDCFCE7', font: 'FF15803D', text: 'Fix order' },
+            open: { fill: 'FFFFFBEB', font: 'FFB45309', text: 'Belum cut-off' },
+            passed: { fill: 'FFE2E8F0', font: 'FF475569', text: 'Sudah lewat' },
+        };
+
+        const groupTotals = shiftGroups.map(() => 0);
+        let grandTotal = 0;
+
+        dates.forEach(date => {
+            const dateStr = date.toISOString().split('T')[0];
+            const dow = date.getDay();
+            const holidayName = holidayMap[dateStr];
+            const dayOrders = orders.filter(o => o.orderDate.toISOString().split('T')[0] === dateStr);
+            const dayMenus = weeklyMenus.filter(m => m.dayOfWeek === dow);
+
+            const rowValues: (string | number)[] = [
+                holidayName ? `${dayNames[dow]} (Libur: ${holidayName})` : dayNames[dow],
+                dateStr,
+            ];
+            const cellStatuses: Array<VendorShiftCellStatus | 'holiday'> = [];
+            let rowTotal = 0;
+
+            shiftGroups.forEach((g, gIdx) => {
+                const count = dayOrders.filter(o => g.shifts.some(s => s.id === o.shiftId)).length;
+                groupTotals[gIdx] += count;
+                rowTotal += count;
+
+                const statuses = g.shifts.map(s => getVendorShiftCellStatus(date, s, now, settings));
+                const cellStatus: VendorShiftCellStatus | 'holiday' = holidayName
+                    ? 'holiday'
+                    : statuses.every(s => s === 'passed')
+                        ? 'passed'
+                        : statuses.every(s => s !== 'open')
+                            ? 'fixed'
+                            : 'open';
+                cellStatuses.push(cellStatus);
+
+                const menusSet = new Set<string>();
+                g.shifts.forEach(s => {
+                    const spec = dayMenus.filter(m => m.shiftId === s.id);
+                    const matched = spec.length > 0 ? spec : dayMenus.filter(m => m.shiftId === null);
+                    matched.forEach(m => menusSet.add(m.menuItem.name));
+                });
+                const menuText = menusSet.size > 0 ? ` — ${Array.from(menusSet).join(', ')}` : '';
+                const statusTag = cellStatus === 'holiday' ? 'Libur' : statusStyle[cellStatus].text;
+                rowValues.push(`${count} (${statusTag})${menuText}`);
+            });
+
+            grandTotal += rowTotal;
+            rowValues.push(rowTotal);
+
+            const dataRow = sheet.addRow(rowValues);
+            dataRow.eachCell((cell, colNumber) => {
+                cell.border = {
+                    top: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+                    bottom: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+                    left: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+                    right: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+                };
+                cell.alignment = { vertical: 'middle', wrapText: true };
+                if (colNumber >= 3 && colNumber <= 2 + shiftGroups.length) {
+                    const st = cellStatuses[colNumber - 3];
+                    if (st !== 'holiday') {
+                        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: statusStyle[st].fill } };
+                        cell.font = { bold: true, color: { argb: statusStyle[st].font } };
+                    } else {
+                        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFEE2E2' } };
+                        cell.font = { color: { argb: 'FF991B1B' } };
+                    }
+                } else if (colNumber === 3 + shiftGroups.length) {
+                    cell.font = { bold: true };
+                    cell.alignment = { horizontal: 'right', vertical: 'middle' };
+                }
+            });
+        });
+
+        // Total row
+        const totalRow = sheet.addRow(['Total Minggu', '', ...groupTotals, grandTotal]);
+        totalRow.font = { bold: true };
+        totalRow.eachCell(cell => {
+            cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFAFAF9' } };
+            cell.border = {
+                top: { style: 'medium', color: { argb: 'FFD6D3D1' } },
+                bottom: { style: 'medium', color: { argb: 'FFD6D3D1' } },
+                left: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+                right: { style: 'thin', color: { argb: 'FFE7E5E4' } },
+            };
+        });
+
+        sheet.addRow([]);
+        sheet.addRow(['Keterangan Warna:']);
+        const leg1 = sheet.addRow(['Hijau = Fix order (sudah cut-off, jumlah porsi final untuk dimasak)']);
+        leg1.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDCFCE7' } };
+        leg1.getCell(1).font = { color: { argb: 'FF15803D' }, bold: true };
+        const leg2 = sheet.addRow(['Kuning = Belum cut-off (batas waktu pesan belum lewat, jumlah masih bisa berubah)']);
+        leg2.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFBEB' } };
+        leg2.getCell(1).font = { color: { argb: 'FFB45309' }, bold: true };
+        const leg3 = sheet.addRow(['Abu-abu = Shift sudah lewat (waktu pengambilan makan / istirahat telah selesai)']);
+        leg3.getCell(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+        leg3.getCell(1).font = { color: { argb: 'FF475569' }, bold: true };
+
+        sheet.columns.forEach((col, i) => {
+            col.width = i === 0 ? 24 : i === 1 ? 14 : i === headers.length - 1 ? 12 : 30;
+        });
+
+        const safeCanteenSlug = canteenLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+        res.setHeader('Content-Disposition', `attachment; filename="rekap-vendor-minggu-${week}-${year}-${safeCanteenSlug}.xlsx"`);
+        await workbook.xlsx.write(res);
+        res.end();
+    } catch (error) {
+        console.error('Vendor export excel error:', error);
+        res.status(500).json({ error: 'Failed to export weekly summary' });
     }
 });
 
@@ -373,7 +693,8 @@ function getShiftStatus(
 router.get('/pickup-stats', authMiddleware, vendorMiddleware, async (req: AuthRequest, res: Response) => {
     try {
         const now = getNow();
-        const { startDate, endDate } = req.query;
+        const { startDate, endDate, canteenId } = req.query;
+        const activeCanteenId = typeof canteenId === 'string' && canteenId && canteenId !== 'all' ? canteenId : undefined;
 
         // Joint-fulfillment model: VENDOR sees the full pickup-stats
         // breakdown for the requested date range regardless of which
@@ -402,15 +723,21 @@ router.get('/pickup-stats', authMiddleware, vendorMiddleware, async (req: AuthRe
 
         // Unscoped fetch: VENDOR and ADMIN both see all orders in the
         // date range, broken down by shift.
-        const [shifts, orders] = await Promise.all([
+        const [shifts, canteens, orders] = await Promise.all([
             prisma.shift.findMany({
                 where: { isActive: true },
                 orderBy: { startTime: 'asc' },
                 select: { id: true, name: true, startTime: true, endTime: true, mealPrice: true, breakStartTime: true, breakEndTime: true, hasSpecialDayBreaks: true, dayBreaks: { select: { dayOfWeek: true, breakStartTime: true, breakEndTime: true } } }
             }),
+            prisma.canteen.findMany({
+                where: { isActive: true },
+                orderBy: { name: 'asc' },
+                select: { id: true, name: true, location: true }
+            }),
             prisma.order.findMany({
                 where: {
                     orderDate: { gte: start, lte: end },
+                    ...(activeCanteenId ? { canteenId: activeCanteenId } : {}),
                 },
                 select: {
                     id: true,
@@ -485,7 +812,7 @@ router.get('/pickup-stats', authMiddleware, vendorMiddleware, async (req: AuthRe
             ? Math.round((summary.totalPickedUp / summary.totalOrdered) * 10000) / 100
             : 0;
 
-        res.json({ dates: result, summary });
+        res.json({ dates: result, canteens, summary });
     } catch (error) {
         console.error('Pickup stats error:', error);
         res.status(500).json({ error: 'Failed to get pickup statistics' });

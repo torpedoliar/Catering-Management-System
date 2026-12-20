@@ -14,6 +14,7 @@ import {
     ErrorMessages,
     OrderWhereFilter,
 } from './shared';
+import { attachMenusToOrders } from '../../utils/weeklyMenu';
 
 const router = Router();
 
@@ -22,18 +23,19 @@ router.get('/my-orders', authMiddleware, async (req: AuthRequest, res: Response)
     try {
         const { status, startDate, endDate, page = '1', limit = '20' } = req.query;
 
-        const where: OrderWhereFilter = { userId: req.user?.id };
-
-        if (status) where.status = status as import('@prisma/client').OrderStatus;
+        const baseWhere: OrderWhereFilter = { userId: req.user?.id };
         if (startDate || endDate) {
-            where.orderDate = {};
-            if (startDate) where.orderDate.gte = new Date(startDate as string);
-            if (endDate) where.orderDate.lte = new Date(endDate as string);
+            baseWhere.orderDate = {};
+            if (startDate) baseWhere.orderDate.gte = new Date(startDate as string);
+            if (endDate) baseWhere.orderDate.lte = new Date(endDate as string);
         }
+
+        const where: OrderWhereFilter = { ...baseWhere };
+        if (status) where.status = status as import('@prisma/client').OrderStatus;
 
         const skip = (parseInt(page as string) - 1) * parseInt(limit as string);
 
-        const [orders, total] = await Promise.all([
+        const [orders, total, groupedCounts] = await Promise.all([
             prisma.order.findMany({
                 where,
                 include: {
@@ -42,6 +44,9 @@ router.get('/my-orders', authMiddleware, async (req: AuthRequest, res: Response)
                     messages: {
                         where: { type: 'APPEAL' },
                         select: { id: true, status: true, content: true, createdAt: true, resolvedAt: true, resolvedBy: true }
+                    },
+                    rating: {
+                        select: { id: true, rating: true, comment: true, menuItemId: true, createdAt: true }
                     }
                 },
                 orderBy: { orderDate: 'desc' },
@@ -49,10 +54,30 @@ router.get('/my-orders', authMiddleware, async (req: AuthRequest, res: Response)
                 take: parseInt(limit as string),
             }),
             prisma.order.count({ where }),
+            prisma.order.groupBy({
+                by: ['status'],
+                where: baseWhere,
+                _count: { _all: true },
+            }),
         ]);
 
+        const statusCounts: Record<string, number> = {
+            '': 0,
+            ORDERED: 0,
+            PICKED_UP: 0,
+            NO_SHOW: 0,
+            CANCELLED: 0,
+        };
+        for (const row of groupedCounts) {
+            statusCounts[row.status] = row._count._all;
+            statusCounts[''] += row._count._all;
+        }
+
+        const ordersWithMenus = await attachMenusToOrders(orders);
+
         res.json({
-            orders,
+            orders: ordersWithMenus,
+            statusCounts,
             pagination: {
                 page: parseInt(page as string),
                 limit: parseInt(limit as string),
@@ -94,10 +119,15 @@ router.get('/today', authMiddleware, async (req: AuthRequest, res: Response) => 
                 },
                 status: { not: 'CANCELLED' },
             },
-            include: { shift: true },
+            include: {
+                shift: true,
+                canteen: { select: { id: true, name: true, location: true } },
+            },
         });
 
-        res.json({ order });
+        const orderWithMenu = order ? (await attachMenusToOrders([order]))[0] : null;
+
+        res.json({ order: orderWithMenu });
     } catch (error) {
         console.error('Get order error:', error);
         res.status(500).json({ error: ErrorMessages.SERVER_ERROR });

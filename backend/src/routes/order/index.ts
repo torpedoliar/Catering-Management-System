@@ -11,6 +11,7 @@ import createRoutes from './create';
 import bulkRoutes from './bulk';
 import checkinRoutes from './checkin';
 import cancelRoutes from './cancel';
+import updateRoutes from './update';
 import adminRoutes from './admin';
 import statsRoutes from './stats';
 
@@ -27,8 +28,9 @@ router.use('/', bulkRoutes);      // POST /bulk
 // Check-in routes (must come before /:id patterns)
 router.use('/', checkinRoutes);   // GET /:id/qrcode, POST /checkin/qr, POST /checkin/manual
 
-// Cancel route
+// Cancel & update routes
 router.use('/', cancelRoutes);    // POST /:id/cancel
+router.use('/', updateRoutes);    // PATCH /:id
 
 // Admin routes (GET / must be last to not conflict with others)
 router.use('/', adminRoutes);     // GET /, POST /process-noshows

@@ -128,6 +128,7 @@ model User {
   announcements      Announcement[]
   notifications      Notification[]
   pushSubscriptions  PushSubscription[]
+  menuRatings        MenuRating[]
 
   @@index([externalId])
   @@index([nik])
@@ -272,6 +273,7 @@ model Order {
   shift       Shift       @relation(fields: [shiftId], references: [id])
   canteen     Canteen?    @relation(fields: [canteenId], references: [id])
   messages    Message[]
+  rating      MenuRating?
 
   @@index([userId])
   @@index([shiftId])
@@ -558,10 +560,29 @@ model MenuItem {
 
   vendor      Vendor       @relation(fields: [vendorId], references: [id], onDelete: Cascade)
   weeklyMenus WeeklyMenu[]
+  ratings     MenuRating[]
 
   @@index([vendorId])
   @@index([isActive])
   @@index([category])
+}
+
+model MenuRating {
+  id         String   @id @default(uuid())
+  orderId    String   @unique
+  userId     String
+  menuItemId String
+  rating     Int      // 1..5
+  comment    String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  menuItem   MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+
+  @@index([menuItemId])
+  @@index([userId])
 }
 
 // Menu mode for weekly menu

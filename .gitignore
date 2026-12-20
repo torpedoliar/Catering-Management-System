@@ -75,3 +75,8 @@ graphify-out/
 # Impeccable design hook session cache
 **/.impeccable/hook.cache.json
 /backend/private-checkin-photos/
+
+# Local gradle cache & scratch files
+.gradle/
+.qwen/*.orig
+backend/test.js

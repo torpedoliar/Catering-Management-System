@@ -259,6 +259,180 @@ router.get('/for-user', authMiddleware, async (req: AuthRequest, res: Response) 
     }
 });
 
+// Batch endpoint: get shifts available for the current user across multiple dates in 1 request
+router.get('/for-user-range', authMiddleware, async (req: AuthRequest, res: Response) => {
+    try {
+        const userId = req.user!.id;
+        const [user, settings] = await Promise.all([
+            prisma.user.findUnique({
+                where: { id: userId },
+                include: {
+                    departmentRef: {
+                        include: {
+                            allowedShifts: {
+                                include: { shift: true }
+                            }
+                        }
+                    }
+                }
+            }),
+            getCachedSettings()
+        ]);
+
+        const cutoffMode = settings?.cutoffMode || 'per-shift';
+        const cutoffDays = settings?.cutoffDays || 0;
+        const cutoffHours = settings?.cutoffHours || 6;
+        const maxOrderDaysAhead = settings?.maxOrderDaysAhead ?? 7;
+        const now = getNow();
+        const timezone = getTimezone();
+
+        let orderableDates: string[] = [];
+        let weeklyCutoffTime: string | null = null;
+        if (cutoffMode === 'weekly') {
+            const rangeResult = getOrderableDateRange({
+                cutoffMode: 'weekly',
+                cutoffDays,
+                cutoffHours,
+                maxOrderDaysAhead,
+                weeklyCutoffDay: settings?.weeklyCutoffDay ?? 5,
+                weeklyCutoffHour: settings?.weeklyCutoffHour ?? 17,
+                weeklyCutoffMinute: settings?.weeklyCutoffMinute ?? 0,
+                orderableDays: settings?.orderableDays || '1,2,3,4,5,6',
+                maxWeeksAhead: settings?.maxWeeksAhead || 1,
+            });
+            orderableDates = rangeResult.dates.map(d => d.toISOString().split('T')[0]);
+            weeklyCutoffTime = rangeResult.cutoffTime ? rangeResult.cutoffTime.toISOString() : null;
+        }
+
+        let department = user?.departmentRef;
+        if (!department && user?.department && user.division && user.company) {
+            department = await prisma.department.findFirst({
+                where: {
+                    name: { equals: user.department, mode: 'insensitive' },
+                    division: {
+                        name: { equals: user.division, mode: 'insensitive' },
+                        company: { name: { equals: user.company, mode: 'insensitive' } }
+                    }
+                },
+                include: {
+                    allowedShifts: {
+                        include: { shift: true }
+                    }
+                }
+            });
+        }
+
+        let shifts;
+        if (department?.allowedShifts && department.allowedShifts.length > 0) {
+            shifts = department.allowedShifts
+                .map(ds => ds.shift)
+                .filter(shift => shift.isActive);
+        } else {
+            shifts = await prisma.shift.findMany({
+                where: { isActive: true },
+                orderBy: { name: 'asc' }
+            });
+        }
+
+        // Resolve requested dates (max 21)
+        const rawDatesParam = typeof req.query.dates === 'string' ? req.query.dates : '';
+        let dateStrings: string[] = rawDatesParam
+            .split(',')
+            .map(s => s.trim())
+            .filter(s => /^\d{4}-\d{2}-\d{2}$/.test(s))
+            .slice(0, 21);
+
+        if (dateStrings.length === 0) {
+            if (cutoffMode === 'weekly' && orderableDates.length > 0) {
+                dateStrings = orderableDates.slice(0, 21);
+            } else {
+                const today = new Date(now);
+                today.setHours(0, 0, 0, 0);
+                for (let i = 0; i <= Math.min(maxOrderDaysAhead, 20); i++) {
+                    const d = new Date(today);
+                    d.setDate(today.getDate() + i);
+                    dateStrings.push(d.toISOString().split('T')[0]);
+                }
+            }
+        }
+
+        const parsedDates = dateStrings.map(dateStr => {
+            const [y, m, d] = dateStr.split('-').map(Number);
+            return { dateStr, dt: new Date(y, m - 1, d, 0, 0, 0, 0) };
+        });
+
+        // Fetch all holidays across the date range in a single query
+        const sortedDts = [...parsedDates].sort((a, b) => a.dt.getTime() - b.dt.getTime());
+        const minDate = sortedDts[0]?.dt;
+        const maxDate = sortedDts[sortedDts.length - 1]?.dt;
+        const holidays = minDate && maxDate
+            ? await prisma.holiday.findMany({
+                where: {
+                    date: {
+                        gte: new Date(minDate.getFullYear(), minDate.getMonth(), minDate.getDate(), 0, 0, 0, 0),
+                        lte: new Date(maxDate.getFullYear(), maxDate.getMonth(), maxDate.getDate(), 23, 59, 59, 999),
+                    },
+                    isActive: true,
+                }
+            })
+            : [];
+
+        const holidaysByDate = new Map<string, typeof holidays>();
+        for (const h of holidays) {
+            const key = h.date.toISOString().split('T')[0];
+            const list = holidaysByDate.get(key) || [];
+            list.push(h);
+            holidaysByDate.set(key, list);
+        }
+
+        const cutoffMs = (cutoffDays * 24 * 60 * 60 * 1000) + (cutoffHours * 60 * 60 * 1000);
+        const byDate: Record<string, Array<Record<string, unknown>>> = {};
+
+        for (const { dateStr, dt } of parsedDates) {
+            const dayHolidays = holidaysByDate.get(dateStr) || [];
+            const fulldayHoliday = dayHolidays.find(h => h.shiftId === null);
+
+            byDate[dateStr] = shifts.map(shift => {
+                const shiftHoliday = dayHolidays.find(h => h.shiftId === shift.id);
+                const holiday = shiftHoliday || fulldayHoliday;
+
+                const [hours, minutes] = shift.startTime.split(':').map(Number);
+                const shiftStartDateTime = new Date(dt);
+                shiftStartDateTime.setHours(hours, minutes, 0, 0);
+
+                const cutoffDateTime = new Date(shiftStartDateTime.getTime() - cutoffMs);
+                const minutesUntilCutoff = Math.max(0, Math.floor((cutoffDateTime.getTime() - now.getTime()) / 60000));
+
+                return {
+                    ...shift,
+                    canOrder: holiday ? false : now < cutoffDateTime,
+                    cutoffTime: cutoffDateTime.toISOString(),
+                    minutesUntilCutoff,
+                    holiday: holiday
+                        ? { name: holiday.name, isFullday: !holiday.shiftId }
+                        : null,
+                };
+            });
+        }
+
+        res.json({
+            dates: dateStrings,
+            byDate,
+            cutoffMode,
+            cutoffDays,
+            cutoffHours,
+            maxOrderDaysAhead,
+            orderableDates,
+            serverTime: now.toISOString(),
+            timezone,
+            weeklyCutoffTime,
+        });
+    } catch (error) {
+        console.error('Get user shifts range error:', error);
+        res.status(500).json({ error: 'Failed to get shifts range' });
+    }
+});
+
 // Get single shift
 router.get('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {

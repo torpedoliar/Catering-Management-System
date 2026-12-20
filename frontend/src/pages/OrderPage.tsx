@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import OrderBarcode from '../components/OrderBarcode';
 import { useAuth, api } from '../contexts/AuthContext';
 import {
@@ -22,6 +23,8 @@ import {
     QrCode,
     UtensilsCrossed,
     Store,
+    ZoomIn,
+    CalendarDays,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { getLocalDateString, addDays, formatOrderDate } from '../utils/dateHelpers';
@@ -55,6 +58,8 @@ interface Order {
         name: string;
         location?: string | null;
     } | null;
+    menu?: DailyMenuPreview | null;
+    menus?: DailyMenuPreview[];
 }
 
 interface DateInfo {
@@ -142,6 +147,8 @@ function getInitials(name?: string): string {
 
 export default function OrderPage() {
     const { user, refreshUser, isLoading: authLoading } = useAuth();
+    const [searchParams, setSearchParams] = useSearchParams();
+    const preselectDateRef = useRef<string | null>(searchParams.get('date'));
     const [shifts, setShifts] = useState<Shift[]>([]);
     const [selectedShift, setSelectedShift] = useState<string>('');
     const [canteens, setCanteens] = useState<Canteen[]>([]);
@@ -210,20 +217,22 @@ export default function OrderPage() {
     const loadBulkData = useCallback(async () => {
         try {
             const todayStr = getLocalDateString();
-            const [shiftsRes, settingsRes] = await Promise.all([
-                api.get(`/api/shifts/for-user?date=${todayStr}`),
-                api.get('/api/settings'),
-            ]);
-            const cutoffMode = shiftsRes.data.cutoffMode || 'per-shift';
-            const apiOrderableDates: string[] = shiftsRes.data.orderableDates || [];
-            const currentMaxDays = settingsRes.data.maxOrderDaysAhead ?? maxOrderDaysAheadRef.current;
+            const rangeRes = await api.get('/api/shifts/for-user-range');
+            const cutoffMode = rangeRes.data.cutoffMode || 'per-shift';
+            const apiOrderableDates: string[] = rangeRes.data.orderableDates || [];
+            const currentMaxDays = rangeRes.data.maxOrderDaysAhead ?? maxOrderDaysAheadRef.current;
+            const byDate: Record<string, Shift[]> = rangeRes.data.byDate || {};
 
-            let datesToProcess: string[] = [];
-            if (cutoffMode === 'weekly' && apiOrderableDates.length > 0) {
-                datesToProcess = apiOrderableDates;
-            } else {
-                for (let i = 0; i <= currentMaxDays; i++) {
-                    datesToProcess.push(addDays(todayStr, i));
+            let datesToProcess: string[] = Array.isArray(rangeRes.data.dates) && rangeRes.data.dates.length > 0
+                ? rangeRes.data.dates
+                : [];
+            if (datesToProcess.length === 0) {
+                if (cutoffMode === 'weekly' && apiOrderableDates.length > 0) {
+                    datesToProcess = apiOrderableDates;
+                } else {
+                    for (let i = 0; i <= currentMaxDays; i++) {
+                        datesToProcess.push(addDays(todayStr, i));
+                    }
                 }
             }
 
@@ -234,24 +243,14 @@ export default function OrderPage() {
                 params: { startDate: startDateStr, endDate: endDateStr, limit: 100 },
             });
 
-            const dates: DateInfo[] = [];
-            for (const dateStr of datesToProcess) {
-                let dateShifts: Shift[] = shiftsRes.data.shifts || [];
-                if (dateStr !== todayStr) {
-                    try {
-                        const dateShiftsRes = await api.get(`/api/shifts/for-user?date=${dateStr}`);
-                        dateShifts = dateShiftsRes.data.shifts || dateShifts;
-                    } catch {
-                        // fallback to today's shifts template
-                    }
-                }
-
+            const dates: DateInfo[] = datesToProcess.map((dateStr) => {
+                const dateShifts: Shift[] = byDate[dateStr] || [];
                 const existingOrder = (ordersRes.data.orders || []).find(
                     (o: Order) => formatOrderDate(o.orderDate) === dateStr && o.status !== 'CANCELLED'
                 );
 
                 const parts = parseDateParts(dateStr);
-                dates.push({
+                return {
                     date: dateStr,
                     dowShort: parts.dowShort,
                     dayNum: parts.dayNum,
@@ -262,8 +261,8 @@ export default function OrderPage() {
                     shifts: dateShifts,
                     hasOrder: !!existingOrder,
                     existingOrder,
-                });
-            }
+                };
+            });
 
             setAvailableDates(dates);
         } catch (error) {
@@ -305,7 +304,8 @@ export default function OrderPage() {
     }, [loadUpcomingMenus]);
 
     useEffect(() => {
-        const missing = selectedDates.filter((d) => !fetchedMenuDatesRef.current.has(d));
+        const allDateKeys = availableDates.map((d) => d.date);
+        const missing = allDateKeys.filter((d) => !fetchedMenuDatesRef.current.has(d));
         if (missing.length === 0) return;
         missing.forEach((d) => fetchedMenuDatesRef.current.add(d));
         Promise.all(
@@ -324,7 +324,29 @@ export default function OrderPage() {
                 return updated;
             });
         });
-    }, [selectedDates]);
+    }, [availableDates]);
+
+    // Pre-select date when navigated from FoodMenuPage via /?date=YYYY-MM-DD
+    useEffect(() => {
+        const target = preselectDateRef.current;
+        if (!target || availableDates.length === 0) return;
+        preselectDateRef.current = null;
+        const match = availableDates.find((d) => d.date === target);
+        if (match) {
+            const hasAvail = match.shifts.some((s) => s.canOrder);
+            const blocked = user?.isBlacklisted
+                ? !user.blacklistEndDate || target <= formatOrderDate(user.blacklistEndDate)
+                : false;
+            if (!match.hasOrder && hasAvail && !blocked) {
+                setSelectedDates((prev) => (prev.includes(target) ? prev : [...prev, target].sort()));
+            }
+        }
+        if (searchParams.has('date')) {
+            const next = new URLSearchParams(searchParams);
+            next.delete('date');
+            setSearchParams(next, { replace: true });
+        }
+    }, [availableDates, user?.isBlacklisted, user?.blacklistEndDate, searchParams, setSearchParams]);
 
     const handleSSERefresh = useCallback(() => {
         loadData();
@@ -496,6 +518,17 @@ export default function OrderPage() {
         return false;
     }, []);
 
+    const getMenusForDate = useCallback(
+        (dateStr: string, shiftId?: string): DailyMenuPreview[] => {
+            const raw = menusByDate[dateStr] || [];
+            if (!shiftId) return raw;
+            const exact = raw.filter((m) => m.shiftId === shiftId);
+            if (exact.length > 0) return exact;
+            return raw.filter((m) => !m.shiftId);
+        },
+        [menusByDate]
+    );
+
     const activeShiftObj = useMemo(
         () => availableShiftsForBulk.find((s) => s.id === selectedShift) || shifts.find((s) => s.id === selectedShift),
         [availableShiftsForBulk, shifts, selectedShift]
@@ -609,28 +642,38 @@ export default function OrderPage() {
                     </div>
                 </div>
 
-                {todayOrder && (
-                    <div className="mt-3.5 bg-[rgba(255,255,255,0.08)] rounded-[12px] px-3.5 py-3 flex items-center gap-3">
-                        <div className="flex-1 min-w-0">
-                            <div className="text-[12px] text-[#94a3b8] truncate">
-                                Makan hari ini · {todayOrder.shift.name}
+                {todayOrder && (() => {
+                    const todayMenu =
+                        todayOrder.menu || getMenusForDate(selectedDate, todayOrder.shift.id)[0] || null;
+                    return (
+                        <div className="mt-3.5 bg-[rgba(255,255,255,0.08)] rounded-[12px] px-3.5 py-3 flex items-center gap-3">
+                            <div className="flex-1 min-w-0">
+                                <div className="text-[12px] text-[#94a3b8] truncate">
+                                    Makan hari ini · {todayOrder.shift.name}
+                                </div>
+                                <div className="text-[15px] font-bold mt-0.5 truncate">
+                                    {todayOrder.shift.breakStartTime && todayOrder.shift.breakEndTime
+                                        ? `${todayOrder.shift.breakStartTime}–${todayOrder.shift.breakEndTime}`
+                                        : `${todayOrder.shift.startTime}–${todayOrder.shift.endTime}`}
+                                    {todayOrder.canteen ? ` · Kantin ${todayOrder.canteen.name}` : ''}
+                                </div>
+                                {todayMenu && (
+                                    <div className="text-[12px] text-[#fde68a] mt-1 flex items-center gap-1.5 truncate">
+                                        <UtensilsCrossed className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+                                        <span className="truncate">{todayMenu.menuItem.name}</span>
+                                    </div>
+                                )}
                             </div>
-                            <div className="text-[15px] font-bold mt-0.5 truncate">
-                                {todayOrder.shift.breakStartTime && todayOrder.shift.breakEndTime
-                                    ? `${todayOrder.shift.breakStartTime}–${todayOrder.shift.breakEndTime}`
-                                    : `${todayOrder.shift.startTime}–${todayOrder.shift.endTime}`}
-                                {todayOrder.canteen ? ` · Kantin ${todayOrder.canteen.name}` : ''}
-                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setShowQrModal(true)}
+                                className="text-[12px] font-bold text-[#1c1917] bg-[#f59e0b] rounded-full px-3 py-[7px] border-0 cursor-pointer whitespace-nowrap"
+                            >
+                                Lihat QR
+                            </button>
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => setShowQrModal(true)}
-                            className="text-[12px] font-bold text-[#1c1917] bg-[#f59e0b] rounded-full px-3 py-[7px] border-0 cursor-pointer whitespace-nowrap"
-                        >
-                            Lihat QR
-                        </button>
-                    </div>
-                )}
+                    );
+                })()}
             </div>
 
             {/* Strike / Blacklist Warning Banner */}
@@ -684,6 +727,17 @@ export default function OrderPage() {
                                         : ''}
                                     {todayOrder.canteen ? ` · Kantin ${todayOrder.canteen.name}` : ''}
                                 </p>
+                                {(() => {
+                                    const todayMenu =
+                                        todayOrder.menu || getMenusForDate(selectedDate, todayOrder.shift.id)[0] || null;
+                                    if (!todayMenu) return null;
+                                    return (
+                                        <p className="m-0 mt-1.5 inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#92400e] bg-[#fffbeb] border border-[#fde68a] rounded-full px-2.5 py-0.5">
+                                            <UtensilsCrossed className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+                                            <span>{todayMenu.menuItem.name}</span>
+                                        </p>
+                                    );
+                                })()}
                             </div>
                         </div>
 
@@ -727,16 +781,121 @@ export default function OrderPage() {
                     <div className="hidden md:block">
                         <PageHeader
                             title="Pesan makanan"
-                            subtitle={`Pilih tanggal, shift, dan kantin. Anda bisa memesan hingga ${maxOrderDaysAhead + 1} hari ke depan.`}
+                            subtitle={`Lihat menu langsung di tiap tanggal dan pilih hari yang ingin dipesan (hingga ${maxOrderDaysAhead + 1} hari ke depan).`}
                         />
                     </div>
 
-                    {/* Step 1: Date Selection */}
+                    {/* Step 1: Shift & Canteen (compact, drives menu filtering per shift) */}
                     <Card className="p-4 md:p-5">
-                        <div className="flex items-center justify-between mb-3.5">
-                            <h2 className="m-0 text-[15px] font-bold text-[#1c1917]">
-                                <span className="text-[#b45309] mr-1">1 ·</span>Pilih tanggal
-                            </h2>
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            <div>
+                                <h2 className="m-0 mb-2.5 text-[14.5px] font-bold text-[#1c1917]">
+                                    <span className="text-[#b45309] mr-1">1 ·</span>Pilih shift
+                                </h2>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+                                    {availableShiftsForBulk.map((s) => {
+                                        const on = selectedShift === s.id;
+                                        const disabled = !s.canOrder && selectedDates.length === 0;
+                                        return (
+                                            <button
+                                                key={s.id}
+                                                type="button"
+                                                aria-pressed={on}
+                                                disabled={disabled}
+                                                onClick={() => setSelectedShift(s.id)}
+                                                className={[
+                                                    'flex items-center gap-3 px-3.5 py-2.5 rounded-[11px] text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
+                                                    on
+                                                        ? 'border-2 border-[#f59e0b] bg-[#fffbeb] text-[#1c1917] cursor-pointer'
+                                                        : disabled
+                                                            ? 'border border-[#f0efed] bg-[#fafaf9] text-[#a8a29e] cursor-not-allowed'
+                                                            : 'border border-[#e7e5e4] bg-[#fff] text-[#1c1917] hover:border-[#d6d3d1] cursor-pointer',
+                                                ].join(' ')}
+                                            >
+                                                <span
+                                                    aria-hidden="true"
+                                                    className={`w-4 h-4 rounded-full flex-shrink-0 box-border ${
+                                                        on
+                                                            ? 'border-[5px] border-[#f59e0b] bg-[#fff]'
+                                                            : 'border-2 border-[#d6d3d1] bg-transparent'
+                                                    }`}
+                                                />
+                                                <span className="flex-1 min-w-0">
+                                                    <span className="block font-bold text-[13.5px] truncate">{s.name}</span>
+                                                    <span className="block text-[11.5px] text-[#78716c] mt-0.5 tabular-nums">
+                                                        Kerja {s.startTime}–{s.endTime}
+                                                        {s.breakStartTime && s.breakEndTime
+                                                            ? ` · istirahat ${s.breakStartTime}–${s.breakEndTime}`
+                                                            : ''}
+                                                    </span>
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+
+                            {canteens.length > 0 && (
+                                <div>
+                                    <h2 className="m-0 mb-2.5 text-[14.5px] font-bold text-[#1c1917]">
+                                        <span className="text-[#b45309] mr-1">2 ·</span>Pilih kantin
+                                    </h2>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+                                        {canteens.map((c) => {
+                                            const { disabled, note } = isCanteenDisabled(c);
+                                            const on = selectedCanteen === c.id && !disabled;
+                                            return (
+                                                <button
+                                                    key={c.id}
+                                                    type="button"
+                                                    disabled={disabled}
+                                                    aria-pressed={on}
+                                                    onClick={() => !disabled && setSelectedCanteen(c.id)}
+                                                    className={[
+                                                        'flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[11px] text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
+                                                        on
+                                                            ? 'border-2 border-[#f59e0b] bg-[#fffbeb] text-[#1c1917] cursor-pointer'
+                                                            : disabled
+                                                                ? 'border border-[#f0efed] bg-[#fafaf9] text-[#a8a29e] cursor-not-allowed'
+                                                                : 'border border-[#e7e5e4] bg-[#fff] text-[#1c1917] hover:border-[#d6d3d1] cursor-pointer',
+                                                    ].join(' ')}
+                                                >
+                                                    <span className="min-w-0">
+                                                        <span className="font-bold text-[13.5px] flex items-center gap-1.5">
+                                                            {disabled && user?.preferredCanteenId && user.preferredCanteenId !== c.id && (
+                                                                <Ban className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+                                                            )}
+                                                            <span className="truncate">{c.name}</span>
+                                                        </span>
+                                                        <span className="block text-[11.5px] text-[#78716c] truncate mt-0.5">{note}</span>
+                                                    </span>
+                                                    {on && (
+                                                        <span className="w-5 h-5 rounded-full bg-[#f59e0b] text-[#1c1917] flex items-center justify-center flex-shrink-0">
+                                                            <Check className="w-3 h-3" aria-hidden="true" />
+                                                        </span>
+                                                    )}
+                                                </button>
+                                            );
+                                        })}
+                                    </div>
+                                </div>
+                            )}
+                        </div>
+                    </Card>
+
+                    {/* Step 2/3: Date Selection WITH Inline Food Menu Preview */}
+                    <Card className="p-4 md:p-5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
+                            <div>
+                                <h2 className="m-0 text-[15px] font-bold text-[#1c1917] flex items-center gap-1.5">
+                                    <span className="text-[#b45309]">{canteens.length > 0 ? '3 ·' : '2 ·'}</span>
+                                    <span>Pilih tanggal &amp; lihat menu</span>
+                                </h2>
+                                <p className="m-0 mt-0.5 text-[12px] text-[#78716c]">
+                                    Klik kartu hari untuk memilih pesanan. Menu otomatis menyesuaikan
+                                    {activeShiftObj ? ` shift ${activeShiftObj.name}` : ' shift terpilih'}.
+                                </p>
+                            </div>
                             <div className="flex items-center gap-3.5 text-[13px]">
                                 <button
                                     type="button"
@@ -755,292 +914,159 @@ export default function OrderPage() {
                             </div>
                         </div>
 
-                        {/* Mobile horizontal date swipe (< 768px) */}
-                        <div className="flex md:hidden gap-2 overflow-x-auto pb-1">
-                            {availableDates.map((d) => {
-                                const hasAvail = d.shifts.some((s) => s.canOrder);
-                                const blocked = isDateBlacklistedFor(d.date);
-                                const disabled = d.hasOrder || !hasAvail || blocked;
-                                const on = selectedDates.includes(d.date);
-                                const note = on
-                                    ? 'Dipilih'
-                                    : d.hasOrder
-                                        ? 'Dipesan'
-                                        : blocked
-                                            ? 'Diblokir'
-                                            : d.shifts[0]?.holiday
-                                                ? 'Libur'
-                                                : !hasAvail
-                                                    ? 'Lewat'
-                                                    : 'Tersedia';
+                        {menusLoading && availableDates.length === 0 ? (
+                            <SkeletonCard lines={4} />
+                        ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+                                {availableDates.map((d) => {
+                                    const hasAvail = d.shifts.some((s) => s.canOrder);
+                                    const blocked = isDateBlacklistedFor(d.date);
+                                    const disabled = d.hasOrder || !hasAvail || blocked;
+                                    const on = selectedDates.includes(d.date);
+                                    const holidayName = d.shifts[0]?.holiday?.name;
+                                    const dayMenus = getMenusForDate(
+                                        d.date,
+                                        d.hasOrder && d.existingOrder?.shift?.id
+                                            ? d.existingOrder.shift.id
+                                            : selectedShift
+                                    );
 
-                                return (
-                                    <button
-                                        key={d.date}
-                                        type="button"
-                                        disabled={disabled}
-                                        aria-pressed={on}
-                                        onClick={() => !disabled && toggleDateSelection(d.date)}
-                                        className={[
-                                            'flex-[0_0_64px] h-[78px] rounded-[12px] flex flex-col items-center justify-center gap-0.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
-                                            on
-                                                ? 'border-2 border-[#f59e0b] bg-[#fffbeb] text-[#1c1917]'
-                                                : disabled
-                                                    ? 'border border-[#f0efed] bg-[#fafaf9] text-[#a8a29e] cursor-not-allowed'
-                                                    : 'border border-[#e7e5e4] bg-[#fff] text-[#1c1917] cursor-pointer',
-                                        ].join(' ')}
-                                    >
-                                        <span className="text-[11px] font-semibold">{d.dowShort}</span>
-                                        <span className="text-[20px] font-extrabold leading-none tabular-nums">
-                                            {d.dayNum}
-                                        </span>
-                                        <span
-                                            className={`text-[10px] ${
-                                                on
-                                                    ? 'text-[#b45309] font-semibold'
-                                                    : d.hasOrder
-                                                        ? 'text-[#15803d] font-semibold'
-                                                        : ''
-                                            }`}
-                                        >
-                                            {note}
-                                        </span>
-                                    </button>
-                                );
-                            })}
-                        </div>
+                                    const statusBadge = on
+                                        ? { label: 'Dipilih', cls: 'bg-[#f59e0b] text-[#1c1917]' }
+                                        : d.hasOrder
+                                            ? { label: 'Sudah dipesan', cls: 'bg-[#dcfce7] text-[#15803d]' }
+                                            : blocked
+                                                ? { label: 'Diblokir', cls: 'bg-[#fee2e2] text-[#991b1b]' }
+                                                : holidayName
+                                                    ? { label: `Libur`, cls: 'bg-[#fee2e2] text-[#991b1b]' }
+                                                    : !hasAvail
+                                                        ? { label: 'Lewat batas', cls: 'bg-[#f5f5f4] text-[#78716c]' }
+                                                        : { label: 'Tersedia', cls: 'bg-[#f5f5f4] text-[#57534e]' };
 
-                        {/* Desktop 5-col grid (>= 768px) */}
-                        <div className="hidden md:grid md:grid-cols-5 gap-2.5">
-                            {availableDates.map((d) => {
-                                const hasAvail = d.shifts.some((s) => s.canOrder);
-                                const blocked = isDateBlacklistedFor(d.date);
-                                const disabled = d.hasOrder || !hasAvail || blocked;
-                                const on = selectedDates.includes(d.date);
-                                const note = on
-                                    ? 'Dipilih'
-                                    : d.hasOrder
-                                        ? 'Sudah dipesan'
-                                        : blocked
-                                            ? 'Diblokir'
-                                            : d.shifts[0]?.holiday
-                                                ? `Libur: ${d.shifts[0].holiday.name}`
-                                                : !hasAvail
-                                                    ? 'Lewat batas'
-                                                    : 'Tersedia';
-
-                                return (
-                                    <button
-                                        key={d.date}
-                                        type="button"
-                                        disabled={disabled}
-                                        aria-pressed={on}
-                                        onClick={() => !disabled && toggleDateSelection(d.date)}
-                                        className={[
-                                            'flex flex-col items-start gap-0.5 px-3.5 py-3 rounded-[12px] text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
-                                            on
-                                                ? 'border-2 border-[#f59e0b] bg-[#fffbeb] text-[#1c1917] cursor-pointer'
-                                                : disabled
-                                                    ? 'border border-[#f0efed] bg-[#fafaf9] text-[#a8a29e] cursor-not-allowed'
-                                                    : 'border border-[#e7e5e4] bg-[#fff] text-[#1c1917] hover:border-[#d6d3d1] cursor-pointer',
-                                        ].join(' ')}
-                                    >
-                                        <span
-                                            className={`text-[12px] font-semibold ${
-                                                disabled ? 'text-[#a8a29e]' : 'text-[#78716c]'
-                                            }`}
-                                        >
-                                            {d.dowShort} {d.isToday ? '· Hari ini' : ''}
-                                        </span>
-                                        <span className="text-[22px] font-extrabold leading-[1.15] tabular-nums">
-                                            {d.dayNum}
-                                        </span>
-                                        <span
-                                            className={`text-[11px] truncate w-full ${
-                                                on
-                                                    ? 'text-[#b45309] font-semibold'
-                                                    : d.hasOrder
-                                                        ? 'text-[#15803d] font-semibold'
-                                                        : 'text-[#a8a29e]'
-                                            }`}
-                                        >
-                                            {note}
-                                        </span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    </Card>
-
-                    {/* Step 2: Shift Selection */}
-                    <Card className="p-4 md:p-5">
-                        <h2 className="m-0 mb-3.5 text-[15px] font-bold text-[#1c1917]">
-                            <span className="text-[#b45309] mr-1">2 ·</span>Pilih shift
-                        </h2>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                            {availableShiftsForBulk.map((s) => {
-                                const on = selectedShift === s.id;
-                                const disabled = !s.canOrder && selectedDates.length === 0;
-                                return (
-                                    <button
-                                        key={s.id}
-                                        type="button"
-                                        aria-pressed={on}
-                                        disabled={disabled}
-                                        onClick={() => setSelectedShift(s.id)}
-                                        className={[
-                                            'flex items-center gap-3 p-3.5 rounded-[12px] text-left transition-colors min-h-[56px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
-                                            on
-                                                ? 'border-2 border-[#f59e0b] bg-[#fffbeb] text-[#1c1917] cursor-pointer'
-                                                : disabled
-                                                    ? 'border border-[#f0efed] bg-[#fafaf9] text-[#a8a29e] cursor-not-allowed'
-                                                    : 'border border-[#e7e5e4] bg-[#fff] text-[#1c1917] hover:border-[#d6d3d1] cursor-pointer',
-                                        ].join(' ')}
-                                    >
-                                        <span
-                                            aria-hidden="true"
-                                            className={`w-4 h-4 rounded-full flex-shrink-0 box-border ${
-                                                on
-                                                    ? 'border-[5px] border-[#f59e0b] bg-[#fff]'
-                                                    : 'border-2 border-[#d6d3d1] bg-transparent'
-                                            }`}
-                                        />
-                                        <span className="flex-1 min-w-0">
-                                            <span className="block font-bold text-[14px] truncate">{s.name}</span>
-                                            <span className="block text-[12px] text-[#78716c] mt-0.5 tabular-nums">
-                                                Kerja {s.startTime}–{s.endTime}
-                                                {s.breakStartTime && s.breakEndTime
-                                                    ? ` · istirahat ${s.breakStartTime}–${s.breakEndTime}`
-                                                    : ''}
-                                            </span>
-                                        </span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    </Card>
-
-                    {/* Step 3: Canteen Selection */}
-                    {canteens.length > 0 && (
-                        <Card className="p-4 md:p-5">
-                            <h2 className="m-0 mb-3.5 text-[15px] font-bold text-[#1c1917]">
-                                <span className="text-[#b45309] mr-1">3 ·</span>Pilih kantin
-                            </h2>
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                                {canteens.map((c) => {
-                                    const { disabled, note } = isCanteenDisabled(c);
-                                    const on = selectedCanteen === c.id && !disabled;
                                     return (
-                                        <button
-                                            key={c.id}
-                                            type="button"
-                                            disabled={disabled}
+                                        <div
+                                            key={d.date}
+                                            role="button"
+                                            tabIndex={disabled ? -1 : 0}
+                                            aria-disabled={disabled}
                                             aria-pressed={on}
-                                            onClick={() => !disabled && setSelectedCanteen(c.id)}
+                                            onClick={() => !disabled && toggleDateSelection(d.date)}
+                                            onKeyDown={(e) => {
+                                                if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+                                                    e.preventDefault();
+                                                    toggleDateSelection(d.date);
+                                                }
+                                            }}
                                             className={[
-                                                'flex flex-col items-start gap-0.5 p-3.5 rounded-[12px] text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
+                                                'flex flex-col rounded-[13px] overflow-hidden text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
                                                 on
-                                                    ? 'border-2 border-[#f59e0b] bg-[#fffbeb] text-[#1c1917] cursor-pointer'
-                                                    : disabled
-                                                        ? 'border border-[#f0efed] bg-[#fafaf9] text-[#a8a29e] cursor-not-allowed'
-                                                        : 'border border-[#e7e5e4] bg-[#fff] text-[#1c1917] hover:border-[#d6d3d1] cursor-pointer',
+                                                    ? 'border-2 border-[#f59e0b] bg-[#fffbeb]/70 shadow-sm cursor-pointer'
+                                                    : d.hasOrder
+                                                        ? 'border border-[#bbf7d0] bg-[#f0fdf4]/50 cursor-default'
+                                                        : disabled
+                                                            ? 'border border-[#f0efed] bg-[#fafaf9] opacity-75 cursor-not-allowed'
+                                                            : 'border border-[#e7e5e4] bg-[#fff] hover:border-[#f59e0b]/70 hover:shadow-sm cursor-pointer',
                                             ].join(' ')}
                                         >
-                                            <span className="font-bold text-[14px] flex items-center gap-1.5">
-                                                {disabled && user?.preferredCanteenId && user.preferredCanteenId !== c.id && (
-                                                    <Ban className="w-3.5 h-3.5" aria-hidden="true" />
-                                                )}
-                                                {c.name}
-                                            </span>
-                                            <span className="text-[12px] text-[#78716c]">{note}</span>
-                                        </button>
-                                    );
-                                })}
-                            </div>
-                        </Card>
-                    )}
-
-                    {/* Auto Menu Preview for Selected Days */}
-                    {selectedDates.length > 0 && (
-                        <Card className="p-4 md:p-5">
-                            <div className="flex flex-wrap items-center justify-between gap-2 mb-3.5">
-                                <div>
-                                    <h2 className="m-0 text-[15px] font-bold text-[#1c1917] flex items-center gap-2">
-                                        <UtensilsCrossed className="w-4 h-4 text-[#b45309]" aria-hidden="true" />
-                                        <span>Menu pada hari dipilih</span>
-                                    </h2>
-                                    <p className="m-0 mt-0.5 text-[12.5px] text-[#78716c]">
-                                        Menampilkan jadwal menu untuk {selectedDates.length} hari yang dipilih
-                                        {activeShiftObj ? ` · ${activeShiftObj.name}` : ''}
-                                    </p>
-                                </div>
-                                <Badge variant="warning">{selectedDates.length} hari</Badge>
-                            </div>
-
-                            {menusLoading && Object.keys(menusByDate).length === 0 ? (
-                                <SkeletonCard lines={3} />
-                            ) : (
-                                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                                    {[...selectedDates].sort().map((dateStr) => {
-                                        const p = parseDateParts(dateStr);
-                                        const rawMenus = menusByDate[dateStr] || [];
-                                        const dayMenus = selectedShift
-                                            ? rawMenus.filter((m) => m.shiftId === selectedShift || !m.shiftId)
-                                            : rawMenus;
-
-                                        return (
+                                            {/* Card Date Header */}
                                             <div
-                                                key={dateStr}
-                                                className="border border-[#e7e5e4] rounded-[12px] bg-[#fafaf9] p-3 flex flex-col gap-2.5"
+                                                className={`px-3.5 py-2.5 flex items-center justify-between gap-2 border-b ${
+                                                    on
+                                                        ? 'bg-[#fef3c7]/60 border-[#fde68a]'
+                                                        : d.hasOrder
+                                                            ? 'bg-[#dcfce7]/40 border-[#bbf7d0]'
+                                                            : 'bg-[#fafaf9] border-[#f0efed]'
+                                                }`}
                                             >
-                                                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#e7e5e4]">
-                                                    <span className="text-[13px] font-bold text-[#1c1917]">
-                                                        {p.dayName}, {p.formatted}
-                                                    </span>
-                                                    <span className="text-[11px] font-semibold text-[#78716c] tabular-nums">
-                                                        {dayMenus.length} menu
-                                                    </span>
+                                                <div className="flex items-center gap-2 min-w-0">
+                                                    <div
+                                                        className={`w-9 h-9 rounded-[9px] flex flex-col items-center justify-center flex-shrink-0 tabular-nums ${
+                                                            on
+                                                                ? 'bg-[#f59e0b] text-[#1c1917]'
+                                                                : d.hasOrder
+                                                                    ? 'bg-[#16a34a] text-[#fff]'
+                                                                    : disabled
+                                                                        ? 'bg-[#e7e5e4] text-[#78716c]'
+                                                                        : 'bg-[#1c1917] text-[#fff]'
+                                                        }`}
+                                                    >
+                                                        <span className="text-[9px] font-bold uppercase leading-none opacity-85">
+                                                            {d.monthShort}
+                                                        </span>
+                                                        <span className="text-[15px] font-extrabold leading-tight">
+                                                            {d.dayNum}
+                                                        </span>
+                                                    </div>
+                                                    <div className="min-w-0">
+                                                        <div className="text-[13px] font-bold text-[#1c1917] truncate flex items-center gap-1.5">
+                                                            <span>{d.dayName}</span>
+                                                            {d.isToday && (
+                                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#fef3c7] text-[#92400e]">
+                                                                    Hari ini
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        <div className="text-[11px] text-[#78716c] truncate">
+                                                            {holidayName ? `Libur: ${holidayName}` : d.formatted}
+                                                        </div>
+                                                    </div>
                                                 </div>
 
+                                                <span
+                                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold flex-shrink-0 ${statusBadge.cls}`}
+                                                >
+                                                    {on && <Check className="w-3 h-3" aria-hidden="true" />}
+                                                    {statusBadge.label}
+                                                </span>
+                                            </div>
+
+                                            {/* Inline Food Menu Body */}
+                                            <div className="p-3 flex-1 flex flex-col justify-center">
                                                 {dayMenus.length === 0 ? (
-                                                    <div className="py-4 text-center text-[12px] text-[#78716c]">
-                                                        {rawMenus.length > 0 && activeShiftObj
-                                                            ? `Belum ada menu untuk ${activeShiftObj.name}`
-                                                            : 'Menu belum dijadwalkan untuk hari ini'}
+                                                    <div className="flex items-center gap-2.5 py-2 text-[#a8a29e]">
+                                                        <div className="w-10 h-10 rounded-[9px] bg-[#f5f5f4] flex items-center justify-center flex-shrink-0">
+                                                            <UtensilsCrossed className="w-4 h-4" aria-hidden="true" />
+                                                        </div>
+                                                        <span className="text-[12px]">
+                                                            {holidayName
+                                                                ? 'Tidak ada layanan katering'
+                                                                : 'Menu belum dijadwalkan'}
+                                                        </span>
                                                     </div>
                                                 ) : (
                                                     <div className="space-y-2">
                                                         {dayMenus.map((m) => (
-                                                            <div
-                                                                key={m.id}
-                                                                className="flex items-start gap-2.5 p-2 rounded-[10px] bg-[#fff] border border-[#f0efed]"
-                                                            >
+                                                            <div key={m.id} className="flex items-start gap-2.5">
                                                                 {m.menuItem.imageUrl ? (
                                                                     <button
                                                                         type="button"
-                                                                        onClick={() =>
+                                                                        onClick={(e) => {
+                                                                            e.stopPropagation();
                                                                             setPreviewMenuImage({
                                                                                 src: m.menuItem.imageUrl!,
                                                                                 title: m.menuItem.name,
-                                                                            })
-                                                                        }
+                                                                            });
+                                                                        }}
                                                                         aria-label={`Lihat foto ${m.menuItem.name}`}
-                                                                        className="w-12 h-12 rounded-[8px] overflow-hidden flex-shrink-0 border border-[#e7e5e4] p-0 cursor-pointer bg-[#fafaf9]"
+                                                                        className="relative group w-14 h-14 rounded-[9px] overflow-hidden flex-shrink-0 border border-[#e7e5e4] p-0 cursor-zoom-in bg-[#fafaf9]"
                                                                     >
                                                                         <img
                                                                             src={m.menuItem.imageUrl}
                                                                             alt={m.menuItem.name}
                                                                             className="w-full h-full object-cover"
                                                                         />
+                                                                        <span className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center">
+                                                                            <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
+                                                                        </span>
                                                                     </button>
                                                                 ) : (
-                                                                    <div className="w-12 h-12 rounded-[8px] bg-[#fffbeb] border border-[#fde68a] text-[#b45309] flex items-center justify-center flex-shrink-0">
-                                                                        <UtensilsCrossed className="w-4 h-4" aria-hidden="true" />
+                                                                    <div className="w-14 h-14 rounded-[9px] bg-[#fffbeb] border border-[#fde68a] text-[#b45309] flex items-center justify-center flex-shrink-0">
+                                                                        <UtensilsCrossed className="w-5 h-5" aria-hidden="true" />
                                                                     </div>
                                                                 )}
 
                                                                 <div className="flex-1 min-w-0">
-                                                                    <div className="text-[13px] font-bold text-[#1c1917] leading-snug">
+                                                                    <div className="text-[13px] font-bold text-[#1c1917] leading-snug line-clamp-2">
                                                                         {m.menuItem.name}
                                                                     </div>
                                                                     {(m.menuItem.description || m.notes) && (
@@ -1048,16 +1074,16 @@ export default function OrderPage() {
                                                                             {m.menuItem.description || m.notes}
                                                                         </div>
                                                                     )}
-                                                                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                                                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
                                                                         {m.menuItem.vendor?.name && (
                                                                             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#57534e]">
                                                                                 <Store className="w-3 h-3 text-[#a8a29e]" aria-hidden="true" />
-                                                                                {m.menuItem.vendor.name}
+                                                                                <span className="truncate">{m.menuItem.vendor.name}</span>
                                                                             </span>
                                                                         )}
-                                                                        {m.shiftName && (
-                                                                            <span className="px-1.5 py-0.5 rounded bg-[#f5f5f4] text-[#57534e] text-[10.5px] font-semibold">
-                                                                                {m.shiftName}
+                                                                        {m.menuItem.category && (
+                                                                            <span className="px-1.5 py-0.5 rounded bg-[#f5f5f4] text-[#57534e] text-[10px] font-semibold">
+                                                                                {m.menuItem.category}
                                                                             </span>
                                                                         )}
                                                                     </div>
@@ -1067,12 +1093,12 @@ export default function OrderPage() {
                                                     </div>
                                                 )}
                                             </div>
-                                        );
-                                    })}
-                                </div>
-                            )}
-                        </Card>
-                    )}
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+                    </Card>
                 </div>
 
                 {/* Desktop Right Summary Card */}
@@ -1094,15 +1120,35 @@ export default function OrderPage() {
                     </dl>
 
                     {selectedDates.length > 0 && (
-                        <div className="flex flex-wrap gap-1.5">
-                            {selectedDates.map((d) => (
-                                <span
-                                    key={d}
-                                    className="inline-block text-[12px] font-semibold bg-[#fef3c7] text-[#92400e] rounded-full px-2.5 py-1"
-                                >
-                                    {parseDateParts(d).chipLabel}
-                                </span>
-                            ))}
+                        <div className="space-y-1.5 max-h-[240px] overflow-y-auto pr-0.5">
+                            {selectedDates.map((d) => {
+                                const parts = parseDateParts(d);
+                                const primaryMenu = getMenusForDate(d, selectedShift)[0];
+                                return (
+                                    <div
+                                        key={d}
+                                        className="flex items-start justify-between gap-2 px-2.5 py-2 rounded-[9px] bg-[#fffbeb] border border-[#fde68a]"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="text-[12px] font-bold text-[#92400e] flex items-center gap-1.5">
+                                                <CalendarDays className="w-3.5 h-3.5 flex-shrink-0" aria-hidden="true" />
+                                                <span>{parts.chipLabel}</span>
+                                            </div>
+                                            <div className="text-[11.5px] text-[#57534e] truncate mt-0.5">
+                                                {primaryMenu ? primaryMenu.menuItem.name : 'Menu belum dijadwalkan'}
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            aria-label={`Hapus ${parts.chipLabel}`}
+                                            onClick={() => toggleDateSelection(d)}
+                                            className="p-0.5 text-[#a8a29e] hover:text-[#1c1917] bg-transparent border-0 cursor-pointer flex-shrink-0"
+                                        >
+                                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                                        </button>
+                                    </div>
+                                );
+                            })}
                         </div>
                     )}
 

@@ -1,7 +1,7 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { api } from '../contexts/AuthContext';
-import { useSSERefresh, ORDER_EVENTS } from '../contexts/SSEContext';
+import { api, useAuth } from '../contexts/AuthContext';
+import { useSSERefresh, ORDER_EVENTS, MENU_EVENTS } from '../contexts/SSEContext';
 import { formatDateTimeShortWIB } from '../utils/timezone';
 import { getLocalDateString, addDays, formatOrderDate } from '../utils/dateHelpers';
 import {
@@ -11,6 +11,11 @@ import {
     ShieldX,
     Upload,
     X,
+    UtensilsCrossed,
+    Store,
+    Search,
+    Pencil,
+    Star,
 } from 'lucide-react';
 import OrderBarcode from '../components/OrderBarcode';
 import toast from 'react-hot-toast';
@@ -25,8 +30,29 @@ import {
     SkeletonTable,
     Modal,
     Textarea,
+    Select,
     Badge,
 } from '../components/ui';
+
+interface OrderMenuPreview {
+    id: string;
+    menuMode: string;
+    shiftId: string | null;
+    shiftName: string | null;
+    notes: string | null;
+    menuItem: {
+        id: string;
+        name: string;
+        description: string | null;
+        imageUrl: string | null;
+        category: string | null;
+        vendor?: {
+            id: string;
+            name: string;
+            logoUrl?: string | null;
+        } | null;
+    };
+}
 
 interface Order {
     id: string;
@@ -48,6 +74,15 @@ interface Order {
         name: string;
         location: string | null;
     };
+    menu?: OrderMenuPreview | null;
+    menus?: OrderMenuPreview[];
+    rating?: {
+        id: string;
+        rating: number;
+        comment: string | null;
+        menuItemId: string;
+        createdAt: string;
+    } | null;
     messages?: {
         id: string;
         status: string;
@@ -86,6 +121,7 @@ function getPeriodRange(period: '3m' | 'month' | 'all'): { startDate?: string; e
 }
 
 export default function HistoryPage() {
+    const { user } = useAuth();
     const [searchParams, setSearchParams] = useSearchParams();
     const deepLinkOrderId = searchParams.get('id');
 
@@ -97,10 +133,21 @@ export default function HistoryPage() {
     const [totalPages, setTotalPages] = useState(1);
     const [statusFilter, setStatusFilter] = useState('');
     const [period, setPeriod] = useState<'3m' | 'month' | 'all'>('3m');
+    const [searchQuery, setSearchQuery] = useState('');
     const [counts, setCounts] = useState<Record<string, number>>({});
 
     const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
     const lastConsumedIdRef = useRef<string | null>(null);
+
+    // Edit order modal (change shift / canteen before cutoff)
+    const [showEditModal, setShowEditModal] = useState(false);
+    const [orderToEdit, setOrderToEdit] = useState<Order | null>(null);
+    const [editShiftId, setEditShiftId] = useState('');
+    const [editCanteenId, setEditCanteenId] = useState('');
+    const [editShifts, setEditShifts] = useState<Array<{ id: string; name: string; startTime: string; endTime: string; canOrder: boolean }>>([]);
+    const [editCanteens, setEditCanteens] = useState<Array<{ id: string; name: string; location: string | null }>>([]);
+    const [isLoadingEditOpts, setIsLoadingEditOpts] = useState(false);
+    const [isSavingEdit, setIsSavingEdit] = useState(false);
 
     // Modals
     const [showCancelModal, setShowCancelModal] = useState(false);
@@ -112,6 +159,12 @@ export default function HistoryPage() {
     const [complaintContent, setComplaintContent] = useState('');
     const [isSubmittingComplaint, setIsSubmittingComplaint] = useState(false);
     const [orderToComplain, setOrderToComplain] = useState<Order | null>(null);
+
+    const [showRatingModal, setShowRatingModal] = useState(false);
+    const [orderToRate, setOrderToRate] = useState<Order | null>(null);
+    const [ratingValue, setRatingValue] = useState(5);
+    const [ratingComment, setRatingComment] = useState('');
+    const [isSubmittingRating, setIsSubmittingRating] = useState(false);
 
     const [showAppealModal, setShowAppealModal] = useState(false);
     const [appealContent, setAppealContent] = useState('');
@@ -145,6 +198,9 @@ export default function HistoryPage() {
             setOrders(res.data.orders || []);
             setTotal(res.data.pagination?.total ?? 0);
             setTotalPages(res.data.pagination?.totalPages ?? 1);
+            if (res.data.statusCounts) {
+                setCounts(res.data.statusCounts);
+            }
         } catch (error) {
             console.error('Failed to load orders:', error);
             toast.error('Gagal memuat riwayat pesanan');
@@ -153,39 +209,12 @@ export default function HistoryPage() {
         }
     }, [page, limit, statusFilter, period]);
 
-    const loadCounts = useCallback(async () => {
-        try {
-            const range = getPeriodRange(period);
-            const statuses = ['', 'ORDERED', 'PICKED_UP', 'NO_SHOW', 'CANCELLED'];
-            const responses = await Promise.all(
-                statuses.map((st) => {
-                    const p = new URLSearchParams({ page: '1', limit: '1' });
-                    if (st) p.append('status', st);
-                    if (range.startDate) p.append('startDate', range.startDate);
-                    return api.get(`/api/orders/my-orders?${p}`);
-                })
-            );
-            const nextCounts: Record<string, number> = {};
-            statuses.forEach((st, idx) => {
-                nextCounts[st] = responses[idx].data?.pagination?.total ?? 0;
-            });
-            setCounts(nextCounts);
-        } catch {
-            // non-fatal
-        }
-    }, [period]);
-
     useEffect(() => {
         loadOrders();
     }, [loadOrders]);
 
-    useEffect(() => {
-        loadCounts();
-    }, [loadCounts]);
-
-    useSSERefresh(ORDER_EVENTS, () => {
+    useSSERefresh([...ORDER_EVENTS, ...MENU_EVENTS], () => {
         loadOrders();
-        loadCounts();
     });
 
     // FE-NOTIF-NAV deep link support
@@ -228,6 +257,48 @@ export default function HistoryPage() {
         return diffDays > 7;
     };
 
+    const openEditModal = useCallback(async (order: Order) => {
+        setOrderToEdit(order);
+        setEditShiftId(order.shift.id);
+        setEditCanteenId(order.canteen?.id || '');
+        setShowEditModal(true);
+        setIsLoadingEditOpts(true);
+        try {
+            const dateKey = formatOrderDate(order.orderDate);
+            const [shiftsRes, canteensRes] = await Promise.all([
+                api.get(`/api/shifts/for-user?date=${dateKey}`),
+                api.get('/api/canteens'),
+            ]);
+            setEditShifts(shiftsRes.data?.shifts || []);
+            setEditCanteens(canteensRes.data?.canteens || []);
+        } catch {
+            toast.error('Gagal memuat pilihan shift & kantin');
+        } finally {
+            setIsLoadingEditOpts(false);
+        }
+    }, []);
+
+    const todayKey = getLocalDateString();
+
+    const filteredOrders = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
+        if (!q) return orders;
+        return orders.filter((o) => {
+            const menuNames = (o.menus || []).map((m) => m.menuItem.name.toLowerCase()).join(' ');
+            const vendorNames = (o.menus || [])
+                .map((m) => m.menuItem.vendor?.name?.toLowerCase() || '')
+                .join(' ');
+            const dateFull = getOrderDateMeta(o.orderDate).full.toLowerCase();
+            return (
+                menuNames.includes(q) ||
+                vendorNames.includes(q) ||
+                o.shift.name.toLowerCase().includes(q) ||
+                (o.canteen?.name?.toLowerCase() || '').includes(q) ||
+                dateFull.includes(q)
+            );
+        });
+    }, [orders, searchQuery]);
+
     const tabItems = [
         { id: '', label: 'Semua', count: counts[''] },
         { id: 'ORDERED', label: 'Menunggu', count: counts['ORDERED'] },
@@ -262,29 +333,51 @@ export default function HistoryPage() {
                 }
             />
 
-            <Tabs
-                ariaLabel="Status pesanan"
-                items={tabItems}
-                value={statusFilter}
-                onChange={(val) => {
-                    setStatusFilter(val);
-                    setPage(1);
-                    syncPaginationUrl(1, limit);
-                }}
-            />
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <Tabs
+                    ariaLabel="Status pesanan"
+                    items={tabItems}
+                    value={statusFilter}
+                    onChange={(val) => {
+                        setStatusFilter(val);
+                        setPage(1);
+                        syncPaginationUrl(1, limit);
+                    }}
+                />
+                <div className="relative w-full sm:w-[260px]">
+                    <Search
+                        className="w-4 h-4 text-[#a8a29e] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                    />
+                    <input
+                        type="search"
+                        aria-label="Cari menu, shift, atau kantin"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Cari menu, shift, kantin…"
+                        className="w-full h-[38px] pl-9 pr-3 rounded-[10px] border border-[#e7e5e4] bg-[#fff] text-[13px] text-[#1c1917] placeholder:text-[#a8a29e] focus:outline-none focus:border-[#f59e0b]"
+                    />
+                </div>
+            </div>
 
             <Card padding="none" className="overflow-hidden">
                 {isLoading ? (
                     <SkeletonTable rows={6} cols={4} />
-                ) : orders.length === 0 ? (
+                ) : filteredOrders.length === 0 ? (
                     <EmptyState
-                        title="Tidak ada pesanan dengan status ini"
-                        description="Coba pilih status lain atau ubah periode."
+                        title={searchQuery.trim() ? 'Pesanan tidak ditemukan' : 'Tidak ada pesanan dengan status ini'}
+                        description={
+                            searchQuery.trim()
+                                ? 'Coba kata kunci lain atau hapus filter pencarian.'
+                                : 'Coba pilih status lain atau ubah periode.'
+                        }
                     />
                 ) : (
                     <div className="divide-y divide-[#f5f5f4]">
-                        {orders.map((order) => {
+                        {filteredOrders.map((order) => {
                             const meta = getOrderDateMeta(order.orderDate);
+                            const orderKey = formatOrderDate(order.orderDate);
+                            const isUpcoming = order.status === 'ORDERED' && orderKey >= todayKey;
                             const appeal = order.messages?.[0];
                             const canCancel = order.status === 'ORDERED' && !isCancelLocked(order);
                             const canAppeal =
@@ -312,8 +405,15 @@ export default function HistoryPage() {
                                         </div>
 
                                         <div className="flex-1 min-w-0">
-                                            <div className="font-bold text-[14px] text-[#1c1917] truncate">
-                                                {meta.dow} · {order.shift.name}
+                                            <div className="font-bold text-[14px] text-[#1c1917] flex items-center gap-1.5 min-w-0">
+                                                <span className="truncate">
+                                                    {meta.dow} · {order.shift.name}
+                                                </span>
+                                                {isUpcoming && (
+                                                    <span className="inline-block px-1.5 py-0.5 rounded bg-[#fef3c7] text-[#92400e] text-[10px] font-bold flex-shrink-0">
+                                                        Mendatang
+                                                    </span>
+                                                )}
                                             </div>
                                             <div className="text-[12.5px] text-[#78716c] mt-0.5 truncate">
                                                 Istirahat{' '}
@@ -322,6 +422,41 @@ export default function HistoryPage() {
                                                     : `${order.shift.startTime}–${order.shift.endTime}`}
                                                 {order.canteen ? ` · Kantin ${order.canteen.name}` : ''}
                                             </div>
+                                            {order.menu ? (
+                                                <div className="mt-1.5 flex items-center gap-2 min-w-0">
+                                                    {order.menu.menuItem.imageUrl ? (
+                                                        <img
+                                                            src={order.menu.menuItem.imageUrl}
+                                                            alt={order.menu.menuItem.name}
+                                                            className="w-7 h-7 rounded-[6px] object-cover border border-[#e7e5e4] flex-shrink-0"
+                                                        />
+                                                    ) : (
+                                                        <span className="w-6 h-6 rounded-[6px] bg-[#fffbeb] border border-[#fde68a] text-[#b45309] flex items-center justify-center flex-shrink-0">
+                                                            <UtensilsCrossed className="w-3.5 h-3.5" aria-hidden="true" />
+                                                        </span>
+                                                    )}
+                                                    <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                                                        <span className="text-[12.5px] font-semibold text-[#1c1917] truncate">
+                                                            {order.menu.menuItem.name}
+                                                        </span>
+                                                        {order.menus && order.menus.length > 1 && (
+                                                            <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#fef3c7] text-[#92400e]">
+                                                                +{order.menus.length - 1} lainnya
+                                                            </span>
+                                                        )}
+                                                        {order.menu.menuItem.vendor?.name && (
+                                                            <span className="text-[11.5px] text-[#78716c] truncate hidden sm:inline">
+                                                                · {order.menu.menuItem.vendor.name}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                <div className="mt-1 text-[11.5px] text-[#a8a29e] flex items-center gap-1.5">
+                                                    <UtensilsCrossed className="w-3 h-3 flex-shrink-0" aria-hidden="true" />
+                                                    <span>Menu belum dijadwalkan</span>
+                                                </div>
+                                            )}
                                         </div>
                                     </button>
 
@@ -345,19 +480,29 @@ export default function HistoryPage() {
                                         )}
                                         <OrderStatusBadge status={order.status} />
 
-                                        <div className="w-auto sm:w-[140px] text-right">
+                                        <div className="w-auto sm:w-[170px] flex items-center justify-end gap-2">
                                             {canCancel && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setOrderToCancel(order);
-                                                        setCancelReason('');
-                                                        setShowCancelModal(true);
-                                                    }}
-                                                    className="text-[13px] font-semibold text-[#b45309] hover:text-[#92400e] bg-transparent border-0 cursor-pointer p-1"
-                                                >
-                                                    Batalkan
-                                                </button>
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openEditModal(order)}
+                                                        className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#57534e] hover:text-[#1c1917] bg-transparent border-0 cursor-pointer p-1"
+                                                    >
+                                                        <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                                        Ubah
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setOrderToCancel(order);
+                                                            setCancelReason('');
+                                                            setShowCancelModal(true);
+                                                        }}
+                                                        className="text-[13px] font-semibold text-[#b45309] hover:text-[#92400e] bg-transparent border-0 cursor-pointer p-1"
+                                                    >
+                                                        Batalkan
+                                                    </button>
+                                                </>
                                             )}
                                             {canAppeal && (
                                                 <button
@@ -374,17 +519,37 @@ export default function HistoryPage() {
                                                 </button>
                                             )}
                                             {order.status === 'PICKED_UP' && (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setOrderToComplain(order);
-                                                        setComplaintContent('');
-                                                        setShowComplaintModal(true);
-                                                    }}
-                                                    className="text-[13px] font-semibold text-[#78716c] hover:text-[#1c1917] bg-transparent border-0 cursor-pointer p-1"
-                                                >
-                                                    Kirim komplain
-                                                </button>
+                                                <div className="flex items-center justify-end gap-2">
+                                                    {order.menu && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setOrderToRate(order);
+                                                                setRatingValue(order.rating?.rating || 5);
+                                                                setRatingComment(order.rating?.comment || '');
+                                                                setShowRatingModal(true);
+                                                            }}
+                                                            className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#b45309] hover:text-[#92400e] bg-transparent border-0 cursor-pointer p-1"
+                                                        >
+                                                            <Star
+                                                                className={`w-3.5 h-3.5 ${order.rating ? 'fill-[#f59e0b] text-[#f59e0b]' : ''}`}
+                                                                aria-hidden="true"
+                                                            />
+                                                            {order.rating ? `${order.rating.rating}/5` : 'Rating'}
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setOrderToComplain(order);
+                                                            setComplaintContent('');
+                                                            setShowComplaintModal(true);
+                                                        }}
+                                                        className="text-[12.5px] font-semibold text-[#78716c] hover:text-[#1c1917] bg-transparent border-0 cursor-pointer p-1"
+                                                    >
+                                                        Komplain
+                                                    </button>
+                                                </div>
                                             )}
                                         </div>
                                     </div>
@@ -426,6 +591,65 @@ export default function HistoryPage() {
                                 <OrderBarcode value={selectedOrder.qrCode} />
                             </div>
                         )}
+
+                        {/* Ordered Day's Food Menu */}
+                        <div className="rounded-[12px] border border-[#e7e5e4] bg-[#fafaf9] p-3">
+                            <div className="text-[11.5px] font-bold uppercase tracking-wide text-[#78716c] mb-2 flex items-center gap-1.5">
+                                <UtensilsCrossed className="w-3.5 h-3.5 text-[#b45309]" aria-hidden="true" />
+                                <span>Menu makanan</span>
+                            </div>
+                            {selectedOrder.menus && selectedOrder.menus.length > 0 ? (
+                                <div className="space-y-2.5">
+                                    {selectedOrder.menus.map((m) => (
+                                        <div key={m.id} className="flex items-start gap-3">
+                                            {m.menuItem.imageUrl ? (
+                                                <img
+                                                    src={m.menuItem.imageUrl}
+                                                    alt={m.menuItem.name}
+                                                    className="w-14 h-14 rounded-[9px] object-cover border border-[#e7e5e4] flex-shrink-0"
+                                                />
+                                            ) : (
+                                                <div className="w-14 h-14 rounded-[9px] bg-[#fffbeb] border border-[#fde68a] text-[#b45309] flex items-center justify-center flex-shrink-0">
+                                                    <UtensilsCrossed className="w-5 h-5" aria-hidden="true" />
+                                                </div>
+                                            )}
+                                            <div className="flex-1 min-w-0">
+                                                <div className="font-bold text-[13.5px] text-[#1c1917] leading-snug">
+                                                    {m.menuItem.name}
+                                                </div>
+                                                {m.menuItem.description && (
+                                                    <p className="m-0 mt-0.5 text-[12px] text-[#57534e] leading-relaxed">
+                                                        {m.menuItem.description}
+                                                    </p>
+                                                )}
+                                                {m.notes && (
+                                                    <p className="m-0 mt-1 text-[11.5px] text-[#b45309]">
+                                                        {m.notes}
+                                                    </p>
+                                                )}
+                                                <div className="flex flex-wrap items-center gap-2 mt-1.5 text-[11.5px] text-[#78716c]">
+                                                    {m.menuItem.vendor?.name && (
+                                                        <span className="inline-flex items-center gap-1">
+                                                            <Store className="w-3 h-3 text-[#a8a29e]" aria-hidden="true" />
+                                                            {m.menuItem.vendor.name}
+                                                        </span>
+                                                    )}
+                                                    {m.menuItem.category && (
+                                                        <span className="px-1.5 py-0.5 rounded bg-[#f5f5f4] text-[#57534e] text-[10.5px] font-semibold">
+                                                            {m.menuItem.category}
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            ) : (
+                                <p className="m-0 text-[12.5px] text-[#a8a29e]">
+                                    Menu belum dijadwalkan untuk tanggal dan shift ini.
+                                </p>
+                            )}
+                        </div>
 
                         <dl className="m-0 divide-y divide-[#f5f5f4] text-[13.5px]">
                             <div className="flex justify-between py-2.5">
@@ -554,6 +778,86 @@ export default function HistoryPage() {
                 )}
             </Modal>
 
+            {/* Edit Order Modal (Change shift / canteen before cutoff) */}
+            <Modal
+                open={showEditModal && !!orderToEdit}
+                onClose={() => setShowEditModal(false)}
+                title="Ubah pesanan"
+                description={orderToEdit ? getOrderDateMeta(orderToEdit.orderDate).full : undefined}
+                size="sm"
+                footer={
+                    <>
+                        <Button variant="secondary" onClick={() => setShowEditModal(false)} disabled={isSavingEdit}>
+                            Batal
+                        </Button>
+                        <Button
+                            variant="primary"
+                            loading={isSavingEdit}
+                            loadingText="Menyimpan…"
+                            disabled={isLoadingEditOpts || !editShiftId}
+                            onClick={async () => {
+                                if (!orderToEdit || !editShiftId) return;
+                                setIsSavingEdit(true);
+                                try {
+                                    await api.patch(`/api/orders/${orderToEdit.id}`, {
+                                        shiftId: editShiftId,
+                                        canteenId: editCanteenId || null,
+                                    });
+                                    toast.success('Pesanan berhasil diperbarui');
+                                    setShowEditModal(false);
+                                    setOrderToEdit(null);
+                                    setSelectedOrder(null);
+                                    loadOrders();
+                                } catch (error: unknown) {
+                                    const err = error as { response?: { data?: { error?: string } } };
+                                    toast.error(err.response?.data?.error || 'Gagal mengubah pesanan');
+                                } finally {
+                                    setIsSavingEdit(false);
+                                }
+                            }}
+                        >
+                            Simpan perubahan
+                        </Button>
+                    </>
+                }
+            >
+                <div className="space-y-4">
+                    <Select
+                        label="Shift"
+                        value={editShiftId}
+                        disabled={isLoadingEditOpts}
+                        onChange={(e) => setEditShiftId(e.target.value)}
+                    >
+                        {editShifts.map((s) => (
+                            <option key={s.id} value={s.id} disabled={!s.canOrder && s.id !== orderToEdit?.shift.id}>
+                                {s.name} ({s.startTime}–{s.endTime})
+                                {!s.canOrder && s.id !== orderToEdit?.shift.id ? ' — Lewat batas' : ''}
+                            </option>
+                        ))}
+                    </Select>
+
+                    {editCanteens.length > 0 && (
+                        <Select
+                            label="Kantin"
+                            value={editCanteenId}
+                            disabled={isLoadingEditOpts || !!user?.preferredCanteenId}
+                            onChange={(e) => setEditCanteenId(e.target.value)}
+                        >
+                            {editCanteens.map((c) => (
+                                <option key={c.id} value={c.id}>
+                                    {c.name}
+                                    {c.location ? ` (${c.location})` : ''}
+                                </option>
+                            ))}
+                        </Select>
+                    )}
+
+                    <p className="m-0 text-[12px] text-[#78716c]">
+                        Perubahan hanya dapat dilakukan sebelum batas waktu cut-off shift lama dan shift baru.
+                    </p>
+                </div>
+            </Modal>
+
             {/* Cancel Modal */}
             <Modal
                 open={showCancelModal && !!orderToCancel}
@@ -584,7 +888,6 @@ export default function HistoryPage() {
                                     setOrderToCancel(null);
                                     setCancelReason('');
                                     loadOrders();
-                                    loadCounts();
                                 } catch (error: unknown) {
                                     const err = error as { response?: { data?: { error?: string } } };
                                     toast.error(err.response?.data?.error || 'Gagal membatalkan');
@@ -606,6 +909,96 @@ export default function HistoryPage() {
                     placeholder="Contoh: Ada rapat mendadak di luar kantor"
                     hint="Alasan ini akan dicatat dan dapat dilihat oleh admin."
                 />
+            </Modal>
+
+            {/* Rating Modal */}
+            <Modal
+                open={showRatingModal && !!orderToRate}
+                onClose={() => setShowRatingModal(false)}
+                title={orderToRate?.rating ? 'Ubah rating menu' : 'Beri rating menu'}
+                description={
+                    orderToRate?.menu
+                        ? `${orderToRate.menu.menuItem.name} · ${getOrderDateMeta(orderToRate.orderDate).full}`
+                        : undefined
+                }
+                size="sm"
+                footer={
+                    <>
+                        <Button
+                            variant="secondary"
+                            onClick={() => setShowRatingModal(false)}
+                            disabled={isSubmittingRating}
+                        >
+                            Batal
+                        </Button>
+                        <Button
+                            variant="primary"
+                            loading={isSubmittingRating}
+                            loadingText="Menyimpan…"
+                            onClick={async () => {
+                                if (!orderToRate) return;
+                                setIsSubmittingRating(true);
+                                try {
+                                    await api.post(`/api/orders/${orderToRate.id}/rating`, {
+                                        rating: ratingValue,
+                                        comment: ratingComment.trim() || undefined,
+                                        menuItemId: orderToRate.menu?.menuItem.id,
+                                    });
+                                    toast.success('Terima kasih atas rating Anda!');
+                                    setShowRatingModal(false);
+                                    setOrderToRate(null);
+                                    setSelectedOrder(null);
+                                    loadOrders();
+                                } catch (error: unknown) {
+                                    const err = error as { response?: { data?: { error?: string } } };
+                                    toast.error(err.response?.data?.error || 'Gagal menyimpan rating');
+                                } finally {
+                                    setIsSubmittingRating(false);
+                                }
+                            }}
+                        >
+                            Simpan rating
+                        </Button>
+                    </>
+                }
+            >
+                <div className="space-y-4">
+                    <div>
+                        <div className="text-[12.5px] font-semibold text-[#44403c] mb-2">
+                            Penilaian Anda
+                        </div>
+                        <div className="flex items-center gap-2">
+                            {[1, 2, 3, 4, 5].map((star) => (
+                                <button
+                                    key={star}
+                                    type="button"
+                                    aria-label={`Beri ${star} bintang`}
+                                    onClick={() => setRatingValue(star)}
+                                    className="p-1 bg-transparent border-0 cursor-pointer transition-transform hover:scale-110"
+                                >
+                                    <Star
+                                        className={`w-7 h-7 ${
+                                            star <= ratingValue
+                                                ? 'fill-[#f59e0b] text-[#f59e0b]'
+                                                : 'text-[#d6d3d1]'
+                                        }`}
+                                        aria-hidden="true"
+                                    />
+                                </button>
+                            ))}
+                            <span className="ml-2 text-[13px] font-bold text-[#1c1917] tabular-nums">
+                                {ratingValue} / 5
+                            </span>
+                        </div>
+                    </div>
+
+                    <Textarea
+                        label="Komentar (opsional)"
+                        value={ratingComment}
+                        onChange={(e) => setRatingComment(e.target.value)}
+                        placeholder="Bagaimana rasa, porsi, atau kesegaran makanannya?"
+                    />
+                </div>
             </Modal>
 
             {/* Complaint Modal */}
@@ -716,7 +1109,6 @@ export default function HistoryPage() {
                                     setAppealContent('');
                                     setAppealPhoto(null);
                                     loadOrders();
-                                    loadCounts();
                                 } catch (error: unknown) {
                                     const err = error as { response?: { data?: { error?: string } } };
                                     toast.error(err.response?.data?.error || 'Gagal mengajukan sanggahan');

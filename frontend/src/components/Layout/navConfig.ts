@@ -93,6 +93,14 @@ export const NAV_GROUPS: NavGroupConfig[] = [
                 keywords: ['dashboard', 'ringkasan', 'harian', 'kpi'],
             },
             {
+                path: '/admin/orders',
+                label: 'Detail Order',
+                icon: ListOrdered,
+                roles: ['ADMIN'],
+                group: 'Operasional',
+                keywords: ['pesanan', 'detail order', 'daftar order'],
+            },
+            {
                 path: '/canteen',
                 label: 'Dashboard Kantin',
                 icon: Store,
@@ -324,14 +332,6 @@ export const NAV_GROUPS: NavGroupConfig[] = [
 ];
 
 export const EXTRA_ROUTE_META: NavItemConfig[] = [
-    {
-        path: '/admin/orders',
-        label: 'Detail Order',
-        icon: ListOrdered,
-        roles: ['ADMIN'],
-        group: 'Operasional',
-        keywords: ['pesanan', 'detail order', 'daftar order'],
-    },
     {
         path: '/settings',
         label: 'Pengaturan',

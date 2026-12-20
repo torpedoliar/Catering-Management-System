@@ -42,17 +42,40 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
         if (category) where.category = category;
         if (includeInactive !== 'true') where.isActive = true;
 
-        const menuItems = await prisma.menuItem.findMany({
-            where,
-            orderBy: [{ vendor: { name: 'asc' } }, { name: 'asc' }],
-            include: {
-                vendor: {
-                    select: { id: true, name: true, logoUrl: true }
+        const [menuItems, ratingGroups] = await Promise.all([
+            prisma.menuItem.findMany({
+                where,
+                orderBy: [{ vendor: { name: 'asc' } }, { name: 'asc' }],
+                include: {
+                    vendor: {
+                        select: { id: true, name: true, logoUrl: true }
+                    }
                 }
-            }
-        });
+            }),
+            prisma.menuRating.groupBy({
+                by: ['menuItemId'],
+                _avg: { rating: true },
+                _count: { _all: true },
+            }),
+        ]);
 
-        res.json(menuItems);
+        const ratingMap = new Map(
+            ratingGroups.map((r) => [
+                r.menuItemId,
+                {
+                    avgRating: r._avg.rating ? Math.round(r._avg.rating * 10) / 10 : null,
+                    ratingCount: r._count._all,
+                },
+            ])
+        );
+
+        res.json(
+            menuItems.map((item) => ({
+                ...item,
+                avgRating: ratingMap.get(item.id)?.avgRating ?? null,
+                ratingCount: ratingMap.get(item.id)?.ratingCount ?? 0,
+            }))
+        );
     } catch (error) {
         console.error('List menu items error:', error);
         res.status(500).json({ error: 'Failed to list menu items' });

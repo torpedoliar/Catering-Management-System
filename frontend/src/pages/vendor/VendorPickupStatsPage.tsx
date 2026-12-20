@@ -12,6 +12,7 @@ import {
     ProgressBar,
     Badge,
     Input,
+    Select,
     EmptyState,
     SkeletonCard,
 } from '../../components/ui';
@@ -89,6 +90,7 @@ const groupShiftsByBreakTime = (shifts: ShiftData[]): ShiftGroup[] => {
 
 interface PickupStatsData {
     dates: Array<{ date: string; dayName: string; shifts: ShiftData[] }>;
+    canteens?: Array<{ id: string; name: string; location: string | null }>;
     summary: {
         totalOrdered: number;
         totalPickedUp: number;
@@ -111,11 +113,16 @@ export default function VendorPickupStatsPage() {
     const [data, setData] = useState<PickupStatsData | null>(null);
     const [startDate, setStartDate] = useState(() => getLocalDateString());
     const [endDate, setEndDate] = useState(() => getLocalDateString());
+    const [selectedCanteen, setSelectedCanteen] = useState<string>('all');
 
     const loadData = useCallback(async () => {
         setIsLoading(true);
         try {
-            const res = await api.get(`/api/vendor/pickup-stats?startDate=${startDate}&endDate=${endDate}`);
+            const params = new URLSearchParams({ startDate, endDate });
+            if (selectedCanteen !== 'all') {
+                params.append('canteenId', selectedCanteen);
+            }
+            const res = await api.get(`/api/vendor/pickup-stats?${params}`);
             setData(res.data);
         } catch (error) {
             console.error('Failed to load pickup stats:', error);
@@ -123,7 +130,7 @@ export default function VendorPickupStatsPage() {
         } finally {
             setIsLoading(false);
         }
-    }, [startDate, endDate]);
+    }, [startDate, endDate, selectedCanteen]);
 
     useEffect(() => {
         loadData();
@@ -166,6 +173,22 @@ export default function VendorPickupStatsPage() {
                             onChange={(e) => setEndDate(e.target.value)}
                         />
                     </div>
+                    {data?.canteens && data.canteens.length > 0 && (
+                        <div className="flex-1 min-w-[180px]">
+                            <Select
+                                label="Kantin"
+                                value={selectedCanteen}
+                                onChange={(e) => setSelectedCanteen(e.target.value)}
+                            >
+                                <option value="all">Semua kantin</option>
+                                {data.canteens.map((c) => (
+                                    <option key={c.id} value={c.id}>
+                                        {c.name}
+                                    </option>
+                                ))}
+                            </Select>
+                        </div>
+                    )}
                     <Button variant="primary" onClick={loadData} disabled={isLoading}>
                         Terapkan
                     </Button>

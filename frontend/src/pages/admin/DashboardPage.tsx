@@ -210,6 +210,35 @@ export default function DashboardPage() {
     const [tomorrowOrders, setTomorrowOrders] = useState<TomorrowOrder[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [isExporting, setIsExporting] = useState(false);
+    const [nextWeekMenuAlert, setNextWeekMenuAlert] = useState<{ week: number; year: number } | null>(null);
+
+    useEffect(() => {
+        let cancelled = false;
+        const checkNextWeekMenu = async () => {
+            try {
+                const now = new Date();
+                const nextWeekDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7);
+                const jan1 = new Date(nextWeekDate.getFullYear(), 0, 1);
+                const week1Start = new Date(nextWeekDate.getFullYear(), 0, 1 - jan1.getDay());
+                const nextWeekNum = Math.floor((nextWeekDate.getTime() - week1Start.getTime()) / 86_400_000 / 7) + 1;
+                const nextYear = nextWeekDate.getFullYear();
+                const res = await api.get(`/api/weekly-menu?week=${nextWeekNum}&year=${nextYear}`);
+                const daily: Array<{ menus?: unknown[] }> = res.data?.dailyMenus || [];
+                const totalScheduled = daily.reduce((sum, d) => sum + (d.menus?.length || 0), 0);
+                if (!cancelled && totalScheduled === 0) {
+                    setNextWeekMenuAlert({ week: nextWeekNum, year: nextYear });
+                } else if (!cancelled) {
+                    setNextWeekMenuAlert(null);
+                }
+            } catch {
+                // non-fatal reminder
+            }
+        };
+        checkNextWeekMenu();
+        return () => {
+            cancelled = true;
+        };
+    }, []);
     const [expandedDept, setExpandedDept] = useState<string | null>(null);
 
     const [period, setPeriod] = useState<PeriodKey>('today');
@@ -398,6 +427,27 @@ export default function DashboardPage() {
                     </>
                 }
             />
+
+            {nextWeekMenuAlert && (
+                <div
+                    role="status"
+                    className="bg-[#fffbeb] border border-[#fde68a] rounded-[12px] px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                >
+                    <div className="flex items-center gap-2.5 text-[13px] text-[#92400e]">
+                        <AlertTriangle className="w-4 h-4 text-[#d97706] flex-shrink-0" aria-hidden="true" />
+                        <span>
+                            <b>Menu mingguan minggu depan (Minggu {nextWeekMenuAlert.week}, {nextWeekMenuAlert.year}) belum dijadwalkan.</b>{' '}
+                            Lengkapi jadwal menu agar karyawan dapat melihat pilihan makanan saat memesan.
+                        </span>
+                    </div>
+                    <Link
+                        to="/admin/weekly-menu"
+                        className="inline-flex items-center gap-1.5 h-[32px] px-3 rounded-[8px] text-[12.5px] font-bold bg-[#f59e0b] hover:bg-[#d97706] text-[#1c1917] no-underline transition-colors flex-shrink-0"
+                    >
+                        Atur Menu Mingguan
+                    </Link>
+                </div>
+            )}
 
             {period === 'custom' && (
                 <Card padding="sm">
