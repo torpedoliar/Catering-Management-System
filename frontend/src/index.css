@@ -127,6 +127,18 @@ body {
   }
 }
 
+/* ==================== NATIVE DIALOG TOP-LAYER ==================== */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  background: rgba(28, 25, 23, 0.55);
+  backdrop-filter: blur(2px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 /* ==================== PRINT ==================== */
 @media print {
   body {

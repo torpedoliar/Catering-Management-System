@@ -1,21 +1,33 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
     Store,
     UtensilsCrossed,
     ZoomIn,
-    ZoomOut,
-    RotateCcw,
-    RotateCw,
-    X,
     ShoppingBag,
     Clock,
     Calendar,
+    Check,
+    X,
 } from 'lucide-react';
+import toast from 'react-hot-toast';
 import { api, useAuth } from '../contexts/AuthContext';
-import { useSSERefresh, MENU_EVENTS } from '../contexts/SSEContext';
+import {
+    useSSERefresh,
+    MENU_EVENTS,
+    ORDER_EVENTS,
+    HOLIDAY_EVENTS,
+    SHIFT_EVENTS,
+    SETTINGS_EVENTS,
+} from '../contexts/SSEContext';
 import { getLocalDateString, formatOrderDate } from '../utils/dateHelpers';
 import { Button, Card, PageHeader, Badge, EmptyState, SkeletonCard } from '../components/ui';
+import {
+    MenuDetailModal,
+    MenuDetailDay,
+    MenuDetailShiftOption,
+    MenuDetailCanteenOption,
+} from '../components/order/MenuDetailModal';
 
 interface Vendor {
     id: string;
@@ -57,10 +69,27 @@ interface Shift {
     breakEndTime?: string | null;
 }
 
+interface OrderableShift extends Shift {
+    canOrder: boolean;
+    holiday?: {
+        name: string;
+        isFullday: boolean;
+    } | null;
+}
+
+interface Canteen {
+    id: string;
+    name: string;
+    location?: string | null;
+    capacity?: number | null;
+    canteenShifts?: { shift: { id: string; name: string } }[];
+}
+
 interface MenuGroup {
     key: string;
     label: string;
     shiftNames: string[];
+    shiftIds: string[];
     menus: DayMenu[];
     isGrouped: boolean;
 }
@@ -69,6 +98,7 @@ const MONTH_LONG = [
     'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni',
     'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember',
 ];
+const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Ags', 'Sep', 'Okt', 'Nov', 'Des'];
 const DOW_SHORT = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
 
 function formatIndoDate(dateStr: string): string {
@@ -76,6 +106,18 @@ function formatIndoDate(dateStr: string): string {
     const [, m, d] = key.split('-').map(Number);
     if (!m || !d) return key;
     return `${d} ${MONTH_LONG[m - 1] || ''}`;
+}
+
+function formatShortDate(dateStr: string): { formatted: string; chipLabel: string } {
+    const key = formatOrderDate(dateStr);
+    const [y, m, d] = key.split('-').map(Number);
+    const localDt = new Date(y, (m || 1) - 1, d || 1);
+    const dow = DOW_SHORT[localDt.getDay()] || '';
+    const mon = MONTH_SHORT[(m || 1) - 1] || '';
+    return {
+        formatted: `${d} ${mon} ${y}`,
+        chipLabel: `${dow} ${d} ${mon}`,
+    };
 }
 
 function getDayNumber(dateStr: string): string {
@@ -112,10 +154,12 @@ const groupMenusByBreakTime = (menus: DayMenu[], shifts: Shift[]): MenuGroup[] =
     return Array.from(groups.entries())
         .map(([key, menusInGroup]) => {
             const shiftNames = [...new Set(menusInGroup.map((m) => m.shiftName).filter(Boolean))] as string[];
+            const shiftIds = [...new Set(menusInGroup.map((m) => m.shiftId).filter(Boolean))] as string[];
             return {
                 key,
                 label: key.startsWith('_') ? shiftNames[0] || 'Menu' : key,
                 shiftNames,
+                shiftIds,
                 menus: menusInGroup,
                 isGrouped: !key.startsWith('_'),
             };
@@ -127,92 +171,9 @@ const groupMenusByBreakTime = (menus: DayMenu[], shifts: Shift[]): MenuGroup[] =
         });
 };
 
-function ImageLightbox({ src, onClose }: { src: string; onClose: () => void }) {
-    const [scale, setScale] = useState(1);
-    const [rotation, setRotation] = useState(0);
-
-    useEffect(() => {
-        const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') onClose();
-        };
-        document.addEventListener('keydown', onKey);
-        return () => document.removeEventListener('keydown', onKey);
-    }, [onClose]);
-
-    return (
-        <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Pratinjau foto menu"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-[rgba(28,25,23,0.85)]"
-            onClick={onClose}
-        >
-            <button
-                type="button"
-                aria-label="Tutup pratinjau"
-                onClick={onClose}
-                className="absolute top-4 right-4 w-10 h-10 rounded-full bg-[rgba(0,0,0,0.5)] text-[#fff] flex items-center justify-center border-0 cursor-pointer hover:bg-[rgba(0,0,0,0.7)]"
-            >
-                <X className="w-5 h-5" aria-hidden="true" />
-            </button>
-
-            <div className="relative overflow-hidden max-w-[90vw] max-h-[80vh]" onClick={(e) => e.stopPropagation()}>
-                <img
-                    src={src}
-                    alt="Pratinjau menu"
-                    className="max-w-full max-h-[80vh] object-contain rounded-[10px] transition-transform duration-200"
-                    style={{ transform: `scale(${scale}) rotate(${rotation}deg)` }}
-                    draggable={false}
-                />
-            </div>
-
-            <div
-                className="absolute bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-1 p-1.5 bg-[rgba(28,25,23,0.8)] rounded-full"
-                onClick={(e) => e.stopPropagation()}
-            >
-                <button
-                    type="button"
-                    aria-label="Perbesar"
-                    onClick={() => setScale((s) => Math.min(s + 0.25, 3))}
-                    className="p-2.5 text-[#fff] bg-transparent border-0 rounded-full cursor-pointer hover:bg-[rgba(255,255,255,0.15)]"
-                >
-                    <ZoomIn className="w-4 h-4" aria-hidden="true" />
-                </button>
-                <button
-                    type="button"
-                    aria-label="Perkecil"
-                    onClick={() => setScale((s) => Math.max(s - 0.25, 0.5))}
-                    className="p-2.5 text-[#fff] bg-transparent border-0 rounded-full cursor-pointer hover:bg-[rgba(255,255,255,0.15)]"
-                >
-                    <ZoomOut className="w-4 h-4" aria-hidden="true" />
-                </button>
-                <button
-                    type="button"
-                    aria-label="Reset zoom"
-                    onClick={() => {
-                        setScale(1);
-                        setRotation(0);
-                    }}
-                    className="p-2.5 text-[#fff] bg-transparent border-0 rounded-full cursor-pointer hover:bg-[rgba(255,255,255,0.15)]"
-                >
-                    <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                </button>
-                <button
-                    type="button"
-                    aria-label="Putar gambar"
-                    onClick={() => setRotation((r) => (r + 90) % 360)}
-                    className="p-2.5 text-[#fff] bg-transparent border-0 rounded-full cursor-pointer hover:bg-[rgba(255,255,255,0.15)]"
-                >
-                    <RotateCw className="w-4 h-4" aria-hidden="true" />
-                </button>
-            </div>
-        </div>
-    );
-}
-
 export default function FoodMenuPage() {
     const navigate = useNavigate();
-    const { user } = useAuth();
+    const { user, isLoading: authLoading } = useAuth();
     const [weekData, setWeekData] = useState<{
         week: number;
         year: number;
@@ -224,7 +185,18 @@ export default function FoodMenuPage() {
     const [loading, setLoading] = useState(true);
     const [selectedWeek, setSelectedWeek] = useState<{ week: number; year: number } | null>(null);
     const [selectedDayFilter, setSelectedDayFilter] = useState<string>('all');
-    const [selectedImage, setSelectedImage] = useState<string | null>(null);
+
+    // Direct ordering state
+    const canOrder = user?.role !== 'VENDOR';
+    const [shiftsByDate, setShiftsByDate] = useState<Record<string, OrderableShift[]>>({});
+    const [orderedDates, setOrderedDates] = useState<Set<string>>(new Set());
+    const [canteens, setCanteens] = useState<Canteen[]>([]);
+    const [selectedShift, setSelectedShift] = useState<string>('');
+    const [selectedCanteen, setSelectedCanteen] = useState<string>('');
+    const [selectedDates, setSelectedDates] = useState<string[]>([]);
+    const [isOrdering, setIsOrdering] = useState(false);
+    const [activeDetailDate, setActiveDetailDate] = useState<string | null>(null);
+    const canteenInitializedRef = useRef(false);
 
     const loadData = useCallback(async () => {
         setLoading(true);
@@ -244,11 +216,86 @@ export default function FoodMenuPage() {
         }
     }, [selectedWeek]);
 
+    const loadOrderAvailability = useCallback(async () => {
+        if (!canOrder) return;
+        try {
+            const [rangeRes, canteensRes] = await Promise.all([
+                api.get('/api/shifts/for-user-range'),
+                api.get('/api/canteens'),
+            ]);
+            const byDate: Record<string, OrderableShift[]> = rangeRes.data?.byDate || {};
+            setShiftsByDate(byDate);
+            setCanteens(canteensRes.data?.canteens || []);
+
+            // Pick a sensible default shift if none selected yet
+            setSelectedShift((prev) => {
+                if (prev) return prev;
+                for (const list of Object.values(byDate)) {
+                    const avail = list.find((s) => s.canOrder);
+                    if (avail) return avail.id;
+                }
+                const firstList = Object.values(byDate)[0];
+                return firstList?.[0]?.id || '';
+            });
+        } catch {
+            // Non-blocking: menu viewing still works even if availability fetch fails
+        }
+    }, [canOrder]);
+
+    const loadWeekOrders = useCallback(async () => {
+        if (!canOrder || !weekData) return;
+        try {
+            const startDate = formatOrderDate(weekData.weekStart);
+            const endDate = formatOrderDate(weekData.weekEnd);
+            const res = await api.get('/api/orders/my-orders', {
+                params: { startDate, endDate, limit: 100 },
+            });
+            const next = new Set<string>();
+            for (const o of res.data?.orders || []) {
+                if (o.status !== 'CANCELLED') {
+                    next.add(formatOrderDate(o.orderDate));
+                }
+            }
+            setOrderedDates(next);
+        } catch {
+            // Non-blocking
+        }
+    }, [canOrder, weekData]);
+
     useEffect(() => {
         loadData();
     }, [loadData]);
 
+    useEffect(() => {
+        loadOrderAvailability();
+    }, [loadOrderAvailability]);
+
+    useEffect(() => {
+        loadWeekOrders();
+    }, [loadWeekOrders]);
+
+    // Initialize default canteen (respecting preferredCanteenId lock)
+    useEffect(() => {
+        if (canteens.length > 0 && !authLoading && !canteenInitializedRef.current) {
+            canteenInitializedRef.current = true;
+            if (user?.preferredCanteenId) {
+                const preferred = canteens.find((c) => c.id === user.preferredCanteenId);
+                if (preferred) {
+                    setSelectedCanteen(preferred.id);
+                    return;
+                }
+            }
+            setSelectedCanteen(canteens[0].id);
+        }
+    }, [canteens, authLoading, user?.preferredCanteenId]);
+
+    const handleAvailabilityRefresh = useCallback(() => {
+        loadOrderAvailability();
+        loadWeekOrders();
+    }, [loadOrderAvailability, loadWeekOrders]);
+
     useSSERefresh(MENU_EVENTS, loadData);
+    useSSERefresh([...ORDER_EVENTS, ...HOLIDAY_EVENTS, ...SHIFT_EVENTS, ...SETTINGS_EVENTS], handleAvailabilityRefresh);
 
     const navigateWeek = (direction: number) => {
         if (!selectedWeek) return;
@@ -267,13 +314,180 @@ export default function FoodMenuPage() {
     };
 
     const todayKey = getLocalDateString();
-    const canOrder = user?.role !== 'VENDOR';
+
+    const isDateBlacklistedFor = useCallback(
+        (dateStr: string) => {
+            if (!user?.isBlacklisted) return false;
+            if (!user.blacklistEndDate) return true;
+            return dateStr <= formatOrderDate(user.blacklistEndDate);
+        },
+        [user?.isBlacklisted, user?.blacklistEndDate]
+    );
+
+    const toggleDateSelection = useCallback((dateStr: string) => {
+        setSelectedDates((prev) =>
+            prev.includes(dateStr) ? prev.filter((d) => d !== dateStr) : [...prev, dateStr].sort()
+        );
+    }, []);
+
+    const isCanteenDisabled = useCallback(
+        (canteen: Canteen): { disabled: boolean; note: string } => {
+            if (user?.preferredCanteenId && user.preferredCanteenId !== canteen.id) {
+                return { disabled: true, note: 'Terkunci sesuai lokasi kerja' };
+            }
+            if (
+                selectedShift &&
+                canteen.canteenShifts &&
+                canteen.canteenShifts.length > 0 &&
+                !canteen.canteenShifts.some((cs) => cs.shift.id === selectedShift)
+            ) {
+                return { disabled: true, note: 'Tidak melayani shift ini' };
+            }
+            if (canteen.capacity) {
+                return { disabled: false, note: `Kuota ${canteen.capacity} porsi` };
+            }
+            return { disabled: false, note: canteen.location || 'Tersedia' };
+        },
+        [selectedShift, user?.preferredCanteenId]
+    );
+
+    const canteenOptions: MenuDetailCanteenOption[] = useMemo(
+        () =>
+            canteens.map((c) => {
+                const status = isCanteenDisabled(c);
+                return {
+                    id: c.id,
+                    name: c.name,
+                    disabled: status.disabled,
+                    note: status.note,
+                };
+            }),
+        [canteens, isCanteenDisabled]
+    );
+
+    const activeDayShifts: MenuDetailShiftOption[] = useMemo(() => {
+        if (!activeDetailDate) return [];
+        const dayShifts = shiftsByDate[activeDetailDate];
+        if (dayShifts && dayShifts.length > 0) {
+            return dayShifts.map((s) => ({
+                id: s.id,
+                name: s.name,
+                startTime: s.startTime,
+                endTime: s.endTime,
+                breakStartTime: s.breakStartTime,
+                breakEndTime: s.breakEndTime,
+                canOrder: s.canOrder,
+            }));
+        }
+        return (weekData?.shifts || []).map((s) => ({
+            id: s.id,
+            name: s.name,
+            startTime: s.startTime,
+            endTime: s.endTime,
+            breakStartTime: s.breakStartTime,
+            breakEndTime: s.breakEndTime,
+            canOrder: false,
+        }));
+    }, [activeDetailDate, shiftsByDate, weekData?.shifts]);
+
+    const activeCanteenObj = useMemo(
+        () => canteens.find((c) => c.id === selectedCanteen),
+        [canteens, selectedCanteen]
+    );
+    const canteenValidation = activeCanteenObj ? isCanteenDisabled(activeCanteenObj) : { disabled: true, note: '' };
+    const canSubmitFromCart =
+        !!selectedShift &&
+        !(canteens.length > 0 && (!selectedCanteen || canteenValidation.disabled));
+
+    const activeShiftName = useMemo(() => {
+        for (const list of Object.values(shiftsByDate)) {
+            const match = list.find((s) => s.id === selectedShift);
+            if (match) return match.name;
+        }
+        return weekData?.shifts.find((s) => s.id === selectedShift)?.name || '';
+    }, [shiftsByDate, selectedShift, weekData?.shifts]);
+
+    const handleDirectOrder = async () => {
+        if (!selectedShift) {
+            toast.error('Pilih shift terlebih dahulu');
+            return;
+        }
+        if (selectedDates.length === 0) {
+            toast.error('Pilih minimal satu tanggal');
+            return;
+        }
+        setIsOrdering(true);
+        try {
+            const orders = selectedDates.map((date) => ({ date, shiftId: selectedShift }));
+            const res = await api.post('/api/orders/bulk', {
+                orders,
+                canteenId: selectedCanteen || null,
+            });
+            const { successCount = 0, failedCount = 0 } = res.data?.summary || {};
+            if (successCount > 0) {
+                toast.success(`Berhasil membuat ${successCount} pesanan!`);
+            }
+            if (failedCount > 0) {
+                toast.error(`${failedCount} pesanan gagal dibuat`);
+            }
+            setSelectedDates([]);
+            setActiveDetailDate(null);
+            loadOrderAvailability();
+            loadWeekOrders();
+        } catch (error: unknown) {
+            const err = error as { response?: { data?: { error?: string } } };
+            toast.error(err.response?.data?.error || 'Gagal membuat pesanan');
+        } finally {
+            setIsOrdering(false);
+        }
+    };
+
+    const openMenuModalForDate = (dateKey: string, preferredShiftIds?: string[]) => {
+        const dayShifts = shiftsByDate[dateKey] || [];
+        if (preferredShiftIds && preferredShiftIds.length > 0 && selectedDates.length === 0) {
+            const matchingAvail = dayShifts.find(
+                (s) => s.canOrder && preferredShiftIds.includes(s.id)
+            );
+            if (matchingAvail) {
+                setSelectedShift(matchingAvail.id);
+            }
+        } else if (!selectedShift && dayShifts.length > 0) {
+            const firstAvail = dayShifts.find((s) => s.canOrder) || dayShifts[0];
+            if (firstAvail) setSelectedShift(firstAvail.id);
+        }
+        setActiveDetailDate(dateKey);
+    };
 
     const visibleDays = useMemo(() => {
         if (!weekData) return [];
         if (selectedDayFilter === 'all') return weekData.dailyMenus;
         return weekData.dailyMenus.filter((d) => formatOrderDate(d.date) === selectedDayFilter);
     }, [weekData, selectedDayFilter]);
+
+    const detailDays: MenuDetailDay[] = useMemo(() => {
+        if (!weekData) return [];
+        return weekData.dailyMenus.map((day) => {
+            const dateKey = formatOrderDate(day.date);
+            const dayShifts = shiftsByDate[dateKey] || [];
+            const hasOrder = orderedDates.has(dateKey);
+            const hasAvail = dayShifts.some((s) => s.canOrder);
+            const holidayName = dayShifts[0]?.holiday?.name || null;
+            const { formatted, chipLabel } = formatShortDate(day.date);
+
+            return {
+                date: dateKey,
+                dayName: day.dayName,
+                formatted,
+                chipLabel,
+                isToday: dateKey === todayKey,
+                hasOrder,
+                canOrder: hasAvail,
+                isBlocked: isDateBlacklistedFor(dateKey),
+                holidayName,
+                menus: day.menus,
+            };
+        });
+    }, [weekData, shiftsByDate, orderedDates, todayKey, isDateBlacklistedFor]);
 
     const totalMenusThisWeek = useMemo(
         () => (weekData ? weekData.dailyMenus.reduce((sum, d) => sum + d.menus.length, 0) : 0),
@@ -291,7 +505,7 @@ export default function FoodMenuPage() {
     }
 
     return (
-        <div className="w-full space-y-[18px]">
+        <div className={`w-full space-y-[18px] ${canOrder && selectedDates.length > 0 ? 'pb-24' : ''}`}>
             <PageHeader
                 title="Lihat menu"
                 subtitle={
@@ -325,11 +539,11 @@ export default function FoodMenuPage() {
 
                         {canOrder && (
                             <Button
-                                variant="primary"
+                                variant="secondary"
                                 onClick={() => navigate('/')}
                                 leftIcon={<ShoppingBag className="w-4 h-4" aria-hidden="true" />}
                             >
-                                Pesan makanan
+                                Halaman pesan
                             </Button>
                         )}
                     </div>
@@ -367,6 +581,7 @@ export default function FoodMenuPage() {
                         const isToday = dateKey === todayKey;
                         const active = selectedDayFilter === dateKey;
                         const hasMenu = day.menus.length > 0;
+                        const inCart = selectedDates.includes(dateKey);
 
                         return (
                             <button
@@ -389,9 +604,19 @@ export default function FoodMenuPage() {
                                     {getDayNumber(day.date)}
                                 </span>
                                 <span
-                                    aria-label={hasMenu ? `${day.menus.length} menu` : 'Belum ada menu'}
+                                    aria-label={
+                                        inCart
+                                            ? 'Di keranjang'
+                                            : hasMenu
+                                                ? `${day.menus.length} menu`
+                                                : 'Belum ada menu'
+                                    }
                                     className={`w-2 h-2 rounded-full ${
-                                        hasMenu ? 'bg-[#16a34a]' : 'bg-[#d6d3d1]'
+                                        inCart
+                                            ? 'bg-[#f59e0b]'
+                                            : hasMenu
+                                                ? 'bg-[#16a34a]'
+                                                : 'bg-[#d6d3d1]'
                                     }`}
                                 />
                             </button>
@@ -405,23 +630,50 @@ export default function FoodMenuPage() {
                     {visibleDays.map((day) => {
                         const dateKey = formatOrderDate(day.date);
                         const isToday = dateKey === todayKey;
-                        const isFutureOrToday = dateKey >= todayKey;
+                        const dayShifts = shiftsByDate[dateKey] || [];
+                        const hasOrder = orderedDates.has(dateKey);
+                        const hasAvail = dayShifts.some((s) => s.canOrder);
+                        const blocked = isDateBlacklistedFor(dateKey);
+                        const holidayName = dayShifts[0]?.holiday?.name;
+                        const inCart = selectedDates.includes(dateKey);
                         const groups = groupMenusByBreakTime(day.menus, weekData.shifts);
+
+                        const statusBadge = !canOrder
+                            ? null
+                            : inCart
+                                ? { label: 'Dipilih', cls: 'bg-[#f59e0b] text-[#1c1917]' }
+                                : hasOrder
+                                    ? { label: 'Sudah dipesan', cls: 'bg-[#dcfce7] text-[#15803d]' }
+                                    : blocked
+                                        ? { label: 'Diblokir', cls: 'bg-[#fee2e2] text-[#991b1b]' }
+                                        : holidayName
+                                            ? { label: 'Libur', cls: 'bg-[#fee2e2] text-[#991b1b]' }
+                                            : hasAvail
+                                                ? { label: 'Tersedia', cls: 'bg-[#f5f5f4] text-[#57534e]' }
+                                                : { label: 'Lewat batas', cls: 'bg-[#f5f5f4] text-[#78716c]' };
 
                         return (
                             <Card
                                 key={day.date}
                                 padding="none"
-                                className={`overflow-hidden ${isToday ? 'border-2 border-[#f59e0b]' : ''}`}
+                                className={`overflow-hidden ${
+                                    inCart
+                                        ? 'border-2 border-[#f59e0b]'
+                                        : isToday
+                                            ? 'border-2 border-[#fde68a]'
+                                            : ''
+                                }`}
                             >
                                 <div
                                     className={`px-4 md:px-5 py-3 flex flex-wrap items-center justify-between gap-2 border-b ${
-                                        isToday
-                                            ? 'bg-[#fffbeb] border-[#fef3c7]'
-                                            : 'bg-[#fafaf9] border-[#f0efed]'
+                                        inCart
+                                            ? 'bg-[#fef3c7]/60 border-[#fde68a]'
+                                            : isToday
+                                                ? 'bg-[#fffbeb] border-[#fef3c7]'
+                                                : 'bg-[#fafaf9] border-[#f0efed]'
                                     }`}
                                 >
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-2 flex-wrap">
                                         <span className="font-bold text-[14.5px] text-[#1c1917]">
                                             {day.dayName}
                                         </span>
@@ -429,6 +681,14 @@ export default function FoodMenuPage() {
                                             · {formatIndoDate(day.date)}
                                         </span>
                                         {isToday && <Badge variant="warning">Hari ini</Badge>}
+                                        {statusBadge && (
+                                            <span
+                                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${statusBadge.cls}`}
+                                            >
+                                                {inCart && <Check className="w-3 h-3" aria-hidden="true" />}
+                                                {statusBadge.label}
+                                            </span>
+                                        )}
                                     </div>
 
                                     <div className="flex items-center gap-2">
@@ -437,14 +697,20 @@ export default function FoodMenuPage() {
                                                 {day.menus.length} menu
                                             </span>
                                         )}
-                                        {canOrder && isFutureOrToday && (
+                                        {canOrder && !hasOrder && hasAvail && !blocked && (
                                             <Button
-                                                variant={groups.length > 0 ? 'primary' : 'secondary'}
+                                                variant={inCart ? 'secondary' : 'primary'}
                                                 size="sm"
-                                                onClick={() => navigate(`/?date=${dateKey}`)}
-                                                leftIcon={<ShoppingBag className="w-3.5 h-3.5" aria-hidden="true" />}
+                                                onClick={() => openMenuModalForDate(dateKey)}
+                                                leftIcon={
+                                                    inCart ? (
+                                                        <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                                                    ) : (
+                                                        <ShoppingBag className="w-3.5 h-3.5" aria-hidden="true" />
+                                                    )
+                                                }
                                             >
-                                                Pesan
+                                                {inCart ? 'Di keranjang' : 'Pesan'}
                                             </Button>
                                         )}
                                     </div>
@@ -457,17 +723,26 @@ export default function FoodMenuPage() {
                                             return (
                                                 <div
                                                     key={group.key}
-                                                    className="flex flex-col rounded-[13px] border border-[#e7e5e4] bg-[#fff] overflow-hidden hover:border-[#f59e0b]/70 hover:shadow-sm transition-all"
+                                                    role="button"
+                                                    tabIndex={0}
+                                                    onClick={() => openMenuModalForDate(dateKey, group.shiftIds)}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === 'Enter' || e.key === ' ') {
+                                                            e.preventDefault();
+                                                            openMenuModalForDate(dateKey, group.shiftIds);
+                                                        }
+                                                    }}
+                                                    className={[
+                                                        'group flex flex-col rounded-[13px] bg-[#fff] overflow-hidden text-left cursor-pointer transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
+                                                        inCart
+                                                            ? 'border-2 border-[#f59e0b] shadow-sm'
+                                                            : 'border border-[#e7e5e4] hover:border-[#f59e0b]/70 hover:shadow-sm',
+                                                    ].join(' ')}
                                                 >
                                                     {/* Visual Food Header */}
-                                                    <div className="relative h-40 bg-[#fafaf9] overflow-hidden border-b border-[#f0efed]">
+                                                    <div className="relative h-44 bg-[#fafaf9] overflow-hidden border-b border-[#f0efed]">
                                                         {displayMenu.menuItem.imageUrl ? (
-                                                            <button
-                                                                type="button"
-                                                                aria-label={`Perbesar foto ${displayMenu.menuItem.name}`}
-                                                                onClick={() => setSelectedImage(displayMenu.menuItem.imageUrl)}
-                                                                className="group w-full h-full border-0 p-0 bg-transparent cursor-zoom-in block"
-                                                            >
+                                                            <>
                                                                 <img
                                                                     src={displayMenu.menuItem.imageUrl}
                                                                     alt={displayMenu.menuItem.name}
@@ -475,9 +750,9 @@ export default function FoodMenuPage() {
                                                                 />
                                                                 <span className="absolute bottom-2.5 right-2.5 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/60 text-white text-[11px] font-semibold backdrop-blur-sm">
                                                                     <ZoomIn className="w-3.5 h-3.5" aria-hidden="true" />
-                                                                    Perbesar
+                                                                    Lihat detail
                                                                 </span>
-                                                            </button>
+                                                            </>
                                                         ) : (
                                                             <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-[#fffbeb] to-[#fef3c7]/50 text-[#d97706]">
                                                                 <UtensilsCrossed className="w-8 h-8 opacity-75" aria-hidden="true" />
@@ -524,11 +799,18 @@ export default function FoodMenuPage() {
                                                             </p>
                                                         )}
 
-                                                        <div className="mt-auto pt-2 border-t border-[#f5f5f4] flex items-center gap-1.5 text-[12px] text-[#78716c]">
-                                                            <Store className="w-3.5 h-3.5 flex-shrink-0 text-[#a8a29e]" aria-hidden="true" />
-                                                            <span className="truncate font-medium">
-                                                                {displayMenu.menuItem.vendor.name}
+                                                        <div className="mt-auto pt-2 border-t border-[#f5f5f4] flex items-center justify-between gap-2 text-[12px] text-[#78716c]">
+                                                            <span className="inline-flex items-center gap-1.5 min-w-0">
+                                                                <Store className="w-3.5 h-3.5 flex-shrink-0 text-[#a8a29e]" aria-hidden="true" />
+                                                                <span className="truncate font-medium">
+                                                                    {displayMenu.menuItem.vendor.name}
+                                                                </span>
                                                             </span>
+                                                            {canOrder && !hasOrder && hasAvail && !blocked && (
+                                                                <span className="text-[11.5px] font-bold text-[#b45309] flex-shrink-0">
+                                                                    {inCart ? 'Dipilih ✓' : 'Pilih →'}
+                                                                </span>
+                                                            )}
                                                         </div>
                                                     </div>
                                                 </div>
@@ -556,7 +838,67 @@ export default function FoodMenuPage() {
                 </Card>
             )}
 
-            {selectedImage && <ImageLightbox src={selectedImage} onClose={() => setSelectedImage(null)} />}
+            {/* Floating Bottom Cart Bar when dates are selected on Lihat Menu */}
+            {canOrder && selectedDates.length > 0 && (
+                <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100%-24px)] max-w-[680px] bg-[#1c1917] text-[#fff] rounded-[14px] px-4 py-3 shadow-[0_14px_36px_rgba(28,25,23,0.32)] flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-[10px] bg-[#f59e0b] text-[#1c1917] flex items-center justify-center flex-shrink-0">
+                            <ShoppingBag className="w-4 h-4" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0">
+                            <div className="text-[13.5px] font-extrabold leading-tight tabular-nums">
+                                {selectedDates.length} pesanan dipilih
+                            </div>
+                            <div className="text-[11.5px] text-[#d6d3d1] truncate">
+                                {[activeShiftName, activeCanteenObj?.name].filter(Boolean).join(' · ') || 'Siap dipesan'}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 ml-auto">
+                        <button
+                            type="button"
+                            aria-label="Hapus semua pilihan"
+                            onClick={() => setSelectedDates([])}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-[8px] border border-white/15 bg-transparent text-[#d6d3d1] hover:text-white hover:bg-white/10 text-[12px] font-semibold cursor-pointer"
+                        >
+                            <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            Hapus
+                        </button>
+                        <Button
+                            variant="primary"
+                            size="sm"
+                            disabled={!canSubmitFromCart || isOrdering}
+                            loading={isOrdering}
+                            loadingText="Memproses…"
+                            onClick={handleDirectOrder}
+                        >
+                            Pesan {selectedDates.length} hari
+                        </Button>
+                    </div>
+                </div>
+            )}
+
+            {/* Shared E-Commerce Menu Detail & Direct Order Modal */}
+            <MenuDetailModal
+                days={detailDays}
+                activeDate={activeDetailDate}
+                onChangeDate={setActiveDetailDate}
+                onClose={() => setActiveDetailDate(null)}
+                selectedDates={selectedDates}
+                onToggleDate={toggleDateSelection}
+                onSubmitOrder={handleDirectOrder}
+                isOrdering={isOrdering}
+                canUserOrder={canOrder}
+                canSubmitOrder={canSubmitFromCart}
+                allowShiftCanteenEdit={true}
+                shifts={activeDayShifts}
+                selectedShiftId={selectedShift}
+                onSelectShift={setSelectedShift}
+                canteens={canteenOptions}
+                selectedCanteenId={selectedCanteen}
+                onSelectCanteen={setSelectedCanteen}
+            />
         </div>
     );
 }

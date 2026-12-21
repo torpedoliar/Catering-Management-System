@@ -29,6 +29,7 @@ import {
 import toast from 'react-hot-toast';
 import { getLocalDateString, addDays, formatOrderDate } from '../utils/dateHelpers';
 import { Button, Card, PageHeader, Badge, Modal, SkeletonCard, Textarea } from '../components/ui';
+import { MenuDetailModal, MenuDetailDay } from '../components/order/MenuDetailModal';
 
 interface Shift {
     id: string;
@@ -165,7 +166,7 @@ export default function OrderPage() {
     const [bulkResult, setBulkResult] = useState<BulkOrderResult | null>(null);
     const [menusByDate, setMenusByDate] = useState<Record<string, DailyMenuPreview[]>>({});
     const [menusLoading, setMenusLoading] = useState(false);
-    const [previewMenuImage, setPreviewMenuImage] = useState<{ src: string; title: string } | null>(null);
+    const [activeDetailDate, setActiveDetailDate] = useState<string | null>(null);
     const fetchedMenuDatesRef = useRef<Set<string>>(new Set());
 
     // Cancel & QR modals
@@ -454,6 +455,7 @@ export default function OrderPage() {
             loadData();
             loadBulkData();
             setSelectedDates([]);
+            setActiveDetailDate(null);
         } catch (error: unknown) {
             const err = error as { response?: { data?: { error?: string } } };
             toast.error(err.response?.data?.error || 'Gagal membuat pesanan');
@@ -538,11 +540,39 @@ export default function OrderPage() {
         [canteens, selectedCanteen]
     );
     const canteenValidation = activeCanteenObj ? isCanteenDisabled(activeCanteenObj) : { disabled: true, note: '' };
+    const canSubmitFromCart =
+        !!selectedShift &&
+        !(canteens.length > 0 && (!selectedCanteen || canteenValidation.disabled));
     const cantOrder =
         selectedDates.length === 0 ||
-        !selectedShift ||
         isOrdering ||
-        (canteens.length > 0 && (!selectedCanteen || canteenValidation.disabled));
+        !canSubmitFromCart;
+
+    const detailDays: MenuDetailDay[] = useMemo(
+        () =>
+            availableDates.map((d) => {
+                const shiftForMenus =
+                    d.hasOrder && d.existingOrder?.shift?.id
+                        ? d.existingOrder.shift.id
+                        : selectedShift;
+                const blocked = user?.isBlacklisted
+                    ? !user.blacklistEndDate || d.date <= formatOrderDate(user.blacklistEndDate)
+                    : false;
+                return {
+                    date: d.date,
+                    dayName: d.dayName,
+                    formatted: d.formatted,
+                    chipLabel: parseDateParts(d.date).chipLabel,
+                    isToday: d.isToday,
+                    hasOrder: d.hasOrder,
+                    canOrder: d.shifts.some((s) => s.canOrder),
+                    isBlocked: blocked,
+                    holidayName: d.shifts[0]?.holiday?.name || null,
+                    menus: getMenusForDate(d.date, shiftForMenus),
+                };
+            }),
+        [availableDates, selectedShift, user?.isBlacklisted, user?.blacklistEndDate, getMenusForDate]
+    );
 
     if (isLoading) {
         return (
@@ -892,7 +922,7 @@ export default function OrderPage() {
                                     <span>Pilih tanggal &amp; lihat menu</span>
                                 </h2>
                                 <p className="m-0 mt-0.5 text-[12px] text-[#78716c]">
-                                    Klik kartu hari untuk memilih pesanan. Menu otomatis menyesuaikan
+                                    Klik kartu hari untuk melihat foto &amp; detail menu serta memilih pesanan. Menu menyesuaikan
                                     {activeShiftObj ? ` shift ${activeShiftObj.name}` : ' shift terpilih'}.
                                 </p>
                             </div>
@@ -947,25 +977,24 @@ export default function OrderPage() {
                                         <div
                                             key={d.date}
                                             role="button"
-                                            tabIndex={disabled ? -1 : 0}
-                                            aria-disabled={disabled}
+                                            tabIndex={0}
                                             aria-pressed={on}
-                                            onClick={() => !disabled && toggleDateSelection(d.date)}
+                                            onClick={() => setActiveDetailDate(d.date)}
                                             onKeyDown={(e) => {
-                                                if (!disabled && (e.key === 'Enter' || e.key === ' ')) {
+                                                if (e.key === 'Enter' || e.key === ' ') {
                                                     e.preventDefault();
-                                                    toggleDateSelection(d.date);
+                                                    setActiveDetailDate(d.date);
                                                 }
                                             }}
                                             className={[
-                                                'flex flex-col rounded-[13px] overflow-hidden text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
+                                                'flex flex-col rounded-[13px] overflow-hidden text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
                                                 on
-                                                    ? 'border-2 border-[#f59e0b] bg-[#fffbeb]/70 shadow-sm cursor-pointer'
+                                                    ? 'border-2 border-[#f59e0b] bg-[#fffbeb]/70 shadow-sm'
                                                     : d.hasOrder
-                                                        ? 'border border-[#bbf7d0] bg-[#f0fdf4]/50 cursor-default'
+                                                        ? 'border border-[#bbf7d0] bg-[#f0fdf4]/50 hover:border-[#86efac]'
                                                         : disabled
-                                                            ? 'border border-[#f0efed] bg-[#fafaf9] opacity-75 cursor-not-allowed'
-                                                            : 'border border-[#e7e5e4] bg-[#fff] hover:border-[#f59e0b]/70 hover:shadow-sm cursor-pointer',
+                                                            ? 'border border-[#f0efed] bg-[#fafaf9] opacity-80 hover:opacity-100 hover:border-[#d6d3d1]'
+                                                            : 'border border-[#e7e5e4] bg-[#fff] hover:border-[#f59e0b]/70 hover:shadow-sm',
                                             ].join(' ')}
                                         >
                                             {/* Card Date Header */}
@@ -1038,18 +1067,7 @@ export default function OrderPage() {
                                                         {dayMenus.map((m) => (
                                                             <div key={m.id} className="flex items-start gap-2.5">
                                                                 {m.menuItem.imageUrl ? (
-                                                                    <button
-                                                                        type="button"
-                                                                        onClick={(e) => {
-                                                                            e.stopPropagation();
-                                                                            setPreviewMenuImage({
-                                                                                src: m.menuItem.imageUrl!,
-                                                                                title: m.menuItem.name,
-                                                                            });
-                                                                        }}
-                                                                        aria-label={`Lihat foto ${m.menuItem.name}`}
-                                                                        className="relative group w-14 h-14 rounded-[9px] overflow-hidden flex-shrink-0 border border-[#e7e5e4] p-0 cursor-zoom-in bg-[#fafaf9]"
-                                                                    >
+                                                                    <div className="relative group w-14 h-14 rounded-[9px] overflow-hidden flex-shrink-0 border border-[#e7e5e4] bg-[#fafaf9]">
                                                                         <img
                                                                             src={m.menuItem.imageUrl}
                                                                             alt={m.menuItem.name}
@@ -1058,7 +1076,7 @@ export default function OrderPage() {
                                                                         <span className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center">
                                                                             <ZoomIn className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" aria-hidden="true" />
                                                                         </span>
-                                                                    </button>
+                                                                    </div>
                                                                 ) : (
                                                                     <div className="w-14 h-14 rounded-[9px] bg-[#fffbeb] border border-[#fde68a] text-[#b45309] flex items-center justify-center flex-shrink-0">
                                                                         <UtensilsCrossed className="w-5 h-5" aria-hidden="true" />
@@ -1276,23 +1294,25 @@ export default function OrderPage() {
                 />
             </Modal>
 
-            {/* Menu Photo Preview Modal */}
-            <Modal
-                open={!!previewMenuImage}
-                onClose={() => setPreviewMenuImage(null)}
-                title={previewMenuImage?.title || 'Foto menu'}
-                size="md"
-            >
-                {previewMenuImage && (
-                    <div className="flex justify-center">
-                        <img
-                            src={previewMenuImage.src}
-                            alt={previewMenuImage.title}
-                            className="max-h-[70vh] w-auto rounded-[10px] object-contain"
-                        />
-                    </div>
-                )}
-            </Modal>
+            {/* Menu Selection & Detail Modal */}
+            <MenuDetailModal
+                days={detailDays}
+                activeDate={activeDetailDate}
+                onChangeDate={setActiveDetailDate}
+                onClose={() => setActiveDetailDate(null)}
+                selectedDates={selectedDates}
+                onToggleDate={toggleDateSelection}
+                onSubmitOrder={handleBulkOrder}
+                isOrdering={isOrdering}
+                canUserOrder={user?.role !== 'VENDOR'}
+                canSubmitOrder={canSubmitFromCart}
+                activeShiftLabel={
+                    activeShiftObj
+                        ? `${activeShiftObj.name} (${activeShiftObj.startTime}–${activeShiftObj.endTime})`
+                        : undefined
+                }
+                activeCanteenLabel={activeCanteenObj?.name}
+            />
         </div>
     );
 }
