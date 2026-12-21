@@ -12,12 +12,44 @@ export interface AttachedOrderMenu {
         description: string | null;
         imageUrl: string | null;
         category: string | null;
+        avgRating: number | null;
+        ratingCount: number;
         vendor: {
             id: string;
             name: string;
             logoUrl: string | null;
         };
     };
+}
+
+export interface MenuRatingSummary {
+    avgRating: number | null;
+    ratingCount: number;
+}
+
+/**
+ * Batch-load average rating and review count for a set of menu item IDs.
+ */
+export async function getMenuRatingMap(menuItemIds: string[]): Promise<Map<string, MenuRatingSummary>> {
+    const uniqueIds = [...new Set(menuItemIds.filter(Boolean))];
+    if (uniqueIds.length === 0) return new Map();
+
+    const groups = await prisma.menuRating.groupBy({
+        by: ['menuItemId'],
+        where: { menuItemId: { in: uniqueIds } },
+        _avg: { rating: true },
+        _count: { _all: true },
+    });
+
+    return new Map(
+        groups.map((r) => [
+            r.menuItemId,
+            {
+                avgRating: r._avg.rating ? Math.round(r._avg.rating * 10) / 10 : null,
+                ratingCount: r._count._all,
+            },
+        ])
+    );
 }
 
 /**
@@ -78,11 +110,14 @@ export async function attachMenusToOrders<T extends { orderDate: Date; shiftId: 
         },
     });
 
+    const ratingMap = await getMenuRatingMap(weeklyMenus.map((m) => m.menuItem.id));
+
     // Index by "year-weekNumber-dayOfWeek"
     const menuBucket = new Map<string, AttachedOrderMenu[]>();
     for (const m of weeklyMenus) {
         const bucketKey = `${m.year}-${m.weekNumber}-${m.dayOfWeek}`;
         const list = menuBucket.get(bucketKey) || [];
+        const rating = ratingMap.get(m.menuItem.id);
         list.push({
             id: m.id,
             menuMode: m.menuMode,
@@ -95,6 +130,8 @@ export async function attachMenusToOrders<T extends { orderDate: Date; shiftId: 
                 description: m.menuItem.description,
                 imageUrl: m.menuItem.imageUrl,
                 category: m.menuItem.category,
+                avgRating: rating?.avgRating ?? null,
+                ratingCount: rating?.ratingCount ?? 0,
                 vendor: m.menuItem.vendor,
             },
         });

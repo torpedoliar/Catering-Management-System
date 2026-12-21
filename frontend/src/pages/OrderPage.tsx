@@ -21,6 +21,7 @@ import {
     X,
     Ban,
     QrCode,
+    Star,
     UtensilsCrossed,
     Store,
     ZoomIn,
@@ -105,6 +106,8 @@ interface DailyMenuPreview {
         description: string | null;
         imageUrl: string | null;
         category: string | null;
+        avgRating?: number | null;
+        ratingCount?: number;
         vendor?: {
             id: string;
             name: string;
@@ -362,13 +365,26 @@ export default function OrderPage() {
     });
 
     const availableShiftsForBulk = useMemo(() => {
-        if (selectedDates.length === 0) return shifts;
+        if (selectedDates.length === 0) {
+            const nonHolidayToday = shifts.filter((s) => !s.holiday);
+            if (nonHolidayToday.length > 0) return nonHolidayToday;
+
+            const upcomingMap = new Map<string, Shift>();
+            for (const info of availableDates) {
+                for (const s of info.shifts) {
+                    if (s.canOrder && !s.holiday && !upcomingMap.has(s.id)) {
+                        upcomingMap.set(s.id, s);
+                    }
+                }
+            }
+            return Array.from(upcomingMap.values());
+        }
         const map = new Map<string, Shift>();
         for (const dateStr of selectedDates) {
             const info = availableDates.find((d) => d.date === dateStr);
             if (info) {
                 for (const s of info.shifts) {
-                    if (s.canOrder && !map.has(s.id)) {
+                    if (s.canOrder && !s.holiday && !map.has(s.id)) {
                         map.set(s.id, s);
                     }
                 }
@@ -823,7 +839,13 @@ export default function OrderPage() {
                                     <span className="text-[#b45309] mr-1">1 ·</span>Pilih shift
                                 </h2>
                                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
-                                    {availableShiftsForBulk.map((s) => {
+                                    {availableShiftsForBulk.length === 0 ? (
+                                        <div className="px-3.5 py-3 rounded-[11px] border border-[#fecaca] bg-[#fef2f2] text-[12.5px] text-[#991b1b]">
+                                            {shifts.some((s) => s.holiday?.isFullday)
+                                                ? `Hari libur (${shifts.find((s) => s.holiday)?.holiday?.name || 'Libur'}) — tidak ada shift yang tersedia.`
+                                                : 'Tidak ada shift yang dapat dipesan saat ini.'}
+                                        </div>
+                                    ) : availableShiftsForBulk.map((s) => {
                                         const on = selectedShift === s.id;
                                         const disabled = !s.canOrder && selectedDates.length === 0;
                                         return (
@@ -1102,6 +1124,24 @@ export default function OrderPage() {
                                                                         {m.menuItem.category && (
                                                                             <span className="px-1.5 py-0.5 rounded bg-[#f5f5f4] text-[#57534e] text-[10px] font-semibold">
                                                                                 {m.menuItem.category}
+                                                                            </span>
+                                                                        )}
+                                                                        {m.menuItem.ratingCount &&
+                                                                        m.menuItem.ratingCount > 0 &&
+                                                                        m.menuItem.avgRating !== null &&
+                                                                        m.menuItem.avgRating !== undefined ? (
+                                                                            <span
+                                                                                title={`Rata-rata ${m.menuItem.avgRating} dari ${m.menuItem.ratingCount} ulasan`}
+                                                                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#fffbeb] border border-[#fde68a] text-[#92400e] text-[10px] font-bold tabular-nums"
+                                                                            >
+                                                                                <Star className="w-2.5 h-2.5 fill-[#f59e0b] text-[#f59e0b]" aria-hidden="true" />
+                                                                                {m.menuItem.avgRating.toFixed(1)}
+                                                                                <span className="font-medium text-[#b45309]">({m.menuItem.ratingCount})</span>
+                                                                            </span>
+                                                                        ) : (
+                                                                            <span className="inline-flex items-center gap-0.5 text-[10px] text-[#a8a29e]">
+                                                                                <Star className="w-2.5 h-2.5" aria-hidden="true" />
+                                                                                Belum ada rating
                                                                             </span>
                                                                         )}
                                                                     </div>

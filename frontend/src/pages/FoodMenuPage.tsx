@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+    Star,
     Store,
     UtensilsCrossed,
     ZoomIn,
@@ -41,6 +42,8 @@ interface MenuItem {
     description: string | null;
     imageUrl: string | null;
     category: string | null;
+    avgRating?: number | null;
+    ratingCount?: number;
     vendor: Vendor;
 }
 
@@ -368,27 +371,18 @@ export default function FoodMenuPage() {
     const activeDayShifts: MenuDetailShiftOption[] = useMemo(() => {
         if (!activeDetailDate) return [];
         const dayShifts = shiftsByDate[activeDetailDate];
-        if (dayShifts && dayShifts.length > 0) {
-            return dayShifts.map((s) => ({
-                id: s.id,
-                name: s.name,
-                startTime: s.startTime,
-                endTime: s.endTime,
-                breakStartTime: s.breakStartTime,
-                breakEndTime: s.breakEndTime,
-                canOrder: s.canOrder,
-            }));
-        }
-        return (weekData?.shifts || []).map((s) => ({
+        if (!dayShifts || dayShifts.length === 0) return [];
+        if (dayShifts.every((s) => !!s.holiday)) return [];
+        return dayShifts.map((s) => ({
             id: s.id,
             name: s.name,
             startTime: s.startTime,
             endTime: s.endTime,
             breakStartTime: s.breakStartTime,
             breakEndTime: s.breakEndTime,
-            canOrder: false,
+            canOrder: s.canOrder,
         }));
-    }, [activeDetailDate, shiftsByDate, weekData?.shifts]);
+    }, [activeDetailDate, shiftsByDate]);
 
     const activeCanteenObj = useMemo(
         () => canteens.find((c) => c.id === selectedCanteen),
@@ -458,15 +452,40 @@ export default function FoodMenuPage() {
         setActiveDetailDate(dateKey);
     };
 
-    const visibleDays = useMemo(() => {
+    const allowedShiftIds = useMemo(() => {
+        if (!canOrder) return null;
+        const ids = new Set<string>();
+        for (const list of Object.values(shiftsByDate)) {
+            for (const s of list) {
+                ids.add(s.id);
+            }
+        }
+        return ids.size > 0 ? ids : null;
+    }, [canOrder, shiftsByDate]);
+
+    const allowedShiftLabels = useMemo(() => {
+        if (!allowedShiftIds || !weekData) return '';
+        const matched = weekData.shifts.filter((s) => allowedShiftIds.has(s.id));
+        if (matched.length === 0 || matched.length === weekData.shifts.length) return '';
+        return matched.map((s) => `${s.name} (${s.startTime}–${s.endTime})`).join(', ');
+    }, [allowedShiftIds, weekData]);
+
+    const filteredDailyMenus = useMemo(() => {
         if (!weekData) return [];
-        if (selectedDayFilter === 'all') return weekData.dailyMenus;
-        return weekData.dailyMenus.filter((d) => formatOrderDate(d.date) === selectedDayFilter);
-    }, [weekData, selectedDayFilter]);
+        if (!allowedShiftIds) return weekData.dailyMenus;
+        return weekData.dailyMenus.map((day) => ({
+            ...day,
+            menus: day.menus.filter((m) => !m.shiftId || allowedShiftIds.has(m.shiftId)),
+        }));
+    }, [weekData, allowedShiftIds]);
+
+    const visibleDays = useMemo(() => {
+        if (selectedDayFilter === 'all') return filteredDailyMenus;
+        return filteredDailyMenus.filter((d) => formatOrderDate(d.date) === selectedDayFilter);
+    }, [filteredDailyMenus, selectedDayFilter]);
 
     const detailDays: MenuDetailDay[] = useMemo(() => {
-        if (!weekData) return [];
-        return weekData.dailyMenus.map((day) => {
+        return filteredDailyMenus.map((day) => {
             const dateKey = formatOrderDate(day.date);
             const dayShifts = shiftsByDate[dateKey] || [];
             const hasOrder = orderedDates.has(dateKey);
@@ -487,11 +506,11 @@ export default function FoodMenuPage() {
                 menus: day.menus,
             };
         });
-    }, [weekData, shiftsByDate, orderedDates, todayKey, isDateBlacklistedFor]);
+    }, [filteredDailyMenus, shiftsByDate, orderedDates, todayKey, isDateBlacklistedFor]);
 
     const totalMenusThisWeek = useMemo(
-        () => (weekData ? weekData.dailyMenus.reduce((sum, d) => sum + d.menus.length, 0) : 0),
-        [weekData]
+        () => filteredDailyMenus.reduce((sum, d) => sum + d.menus.length, 0),
+        [filteredDailyMenus]
     );
 
     if (loading && !weekData) {
@@ -510,7 +529,7 @@ export default function FoodMenuPage() {
                 title="Lihat menu"
                 subtitle={
                     weekData
-                        ? `Minggu ${weekData.week}, ${weekData.year} · ${formatIndoDate(weekData.weekStart)}–${formatIndoDate(weekData.weekEnd)}`
+                        ? `Minggu ${weekData.week}, ${weekData.year} · ${formatIndoDate(weekData.weekStart)}–${formatIndoDate(weekData.weekEnd)}${allowedShiftLabels ? ` · Shift: ${allowedShiftLabels}` : ''}`
                         : 'Jadwal menu mingguan'
                 }
                 actions={
@@ -576,7 +595,7 @@ export default function FoodMenuPage() {
                         </span>
                     </button>
 
-                    {weekData.dailyMenus.map((day) => {
+                    {filteredDailyMenus.map((day) => {
                         const dateKey = formatOrderDate(day.date);
                         const isToday = dateKey === todayKey;
                         const active = selectedDayFilter === dateKey;
@@ -786,6 +805,27 @@ export default function FoodMenuPage() {
                                                         <h3 className="m-0 font-bold text-[15px] text-[#1c1917] leading-snug">
                                                             {displayMenu.menuItem.name}
                                                         </h3>
+
+                                                        <div className="flex items-center gap-1.5">
+                                                            {displayMenu.menuItem.ratingCount &&
+                                                            displayMenu.menuItem.ratingCount > 0 &&
+                                                            displayMenu.menuItem.avgRating !== null &&
+                                                            displayMenu.menuItem.avgRating !== undefined ? (
+                                                                <span
+                                                                    title={`Rata-rata ${displayMenu.menuItem.avgRating} dari ${displayMenu.menuItem.ratingCount} ulasan`}
+                                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#fffbeb] border border-[#fde68a] text-[#92400e] text-[11px] font-bold tabular-nums"
+                                                                >
+                                                                    <Star className="w-3 h-3 fill-[#f59e0b] text-[#f59e0b]" aria-hidden="true" />
+                                                                    <span>{displayMenu.menuItem.avgRating.toFixed(1)}</span>
+                                                                    <span className="font-medium text-[#b45309]">({displayMenu.menuItem.ratingCount})</span>
+                                                                </span>
+                                                            ) : (
+                                                                <span className="inline-flex items-center gap-1 text-[11px] text-[#a8a29e]">
+                                                                    <Star className="w-3 h-3" aria-hidden="true" />
+                                                                    <span>Belum ada rating</span>
+                                                                </span>
+                                                            )}
+                                                        </div>
 
                                                         {displayMenu.menuItem.description && (
                                                             <p className="m-0 text-[12.5px] text-[#57534e] leading-relaxed line-clamp-3">

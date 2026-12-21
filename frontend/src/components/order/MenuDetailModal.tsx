@@ -10,6 +10,7 @@ import {
     MapPin,
     Plus,
     ShoppingBag,
+    Star,
     Store,
     Trash2,
     UtensilsCrossed,
@@ -30,6 +31,8 @@ export interface MenuDetailItem {
         description: string | null;
         imageUrl: string | null;
         category: string | null;
+        avgRating?: number | null;
+        ratingCount?: number;
         vendor?: {
             id: string;
             name: string;
@@ -151,6 +154,8 @@ export function MenuDetailModal({
 
         const handleClose = () => {
             dialog.returnValue = '';
+            setIsZoomed(false);
+            setActiveMenuIdx(0);
             onCloseRef.current();
         };
         dialog.addEventListener('close', handleClose);
@@ -243,6 +248,7 @@ export function MenuDetailModal({
 
     const hasPrev = activeIdx > 0;
     const hasNext = activeIdx >= 0 && activeIdx < days.length - 1;
+    const isHolidayClosed = !!(activeDay?.holidayName && !activeDay.canOrder);
 
     return (
         <dialog
@@ -334,8 +340,8 @@ export function MenuDetailModal({
                         ) : (
                             <div className="grid grid-cols-1 md:grid-cols-[1.15fr_1fr] gap-5 items-start">
                                 {/* Left: Large Food Photo */}
-                                <div className="space-y-2.5">
-                                    <div className="relative aspect-[4/3] w-full rounded-[13px] bg-[#fafaf9] border border-[#e7e5e4] overflow-hidden flex items-center justify-center">
+                                <div className="space-y-2.5 min-w-0">
+                                    <div className="relative aspect-[4/3] w-full max-h-[340px] rounded-[13px] bg-[#fafaf9] border border-[#e7e5e4] overflow-hidden flex items-center justify-center">
                                         {currentMenu?.menuItem.imageUrl ? (
                                             <>
                                                 <img
@@ -409,6 +415,12 @@ export function MenuDetailModal({
                                                                     {m.shiftName}
                                                                 </div>
                                                             )}
+                                                            {m.menuItem.ratingCount && m.menuItem.ratingCount > 0 && m.menuItem.avgRating !== null && m.menuItem.avgRating !== undefined ? (
+                                                                <div className="inline-flex items-center gap-0.5 text-[10px] font-bold text-[#92400e] tabular-nums">
+                                                                    <Star className="w-2.5 h-2.5 fill-[#f59e0b] text-[#f59e0b]" aria-hidden="true" />
+                                                                    {m.menuItem.avgRating.toFixed(1)}
+                                                                </div>
+                                                            ) : null}
                                                         </div>
                                                     </button>
                                                 );
@@ -418,18 +430,40 @@ export function MenuDetailModal({
                                 </div>
 
                                 {/* Right: Details, Shift/Kantin & Order Action */}
-                                <div className="flex flex-col gap-3.5">
+                                <div className="flex flex-col gap-3.5 min-w-0">
                                     <div>
                                         <h2 className="m-0 text-[18px] sm:text-[19px] font-extrabold text-[#1c1917] leading-snug">
                                             {currentMenu ? currentMenu.menuItem.name : 'Menu belum dijadwalkan'}
                                         </h2>
 
-                                        {currentMenu?.menuItem.vendor?.name && (
-                                            <div className="mt-1.5 inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#57534e]">
-                                                <Store className="w-3.5 h-3.5 text-[#a8a29e]" aria-hidden="true" />
-                                                <span>{currentMenu.menuItem.vendor.name}</span>
-                                            </div>
-                                        )}
+                                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                                            {currentMenu?.menuItem.vendor?.name && (
+                                                <div className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-[#57534e]">
+                                                    <Store className="w-3.5 h-3.5 text-[#a8a29e]" aria-hidden="true" />
+                                                    <span>{currentMenu.menuItem.vendor.name}</span>
+                                                </div>
+                                            )}
+                                            {currentMenu && (
+                                                currentMenu.menuItem.ratingCount &&
+                                                currentMenu.menuItem.ratingCount > 0 &&
+                                                currentMenu.menuItem.avgRating !== null &&
+                                                currentMenu.menuItem.avgRating !== undefined ? (
+                                                    <span
+                                                        title={`Rata-rata ${currentMenu.menuItem.avgRating} dari ${currentMenu.menuItem.ratingCount} ulasan`}
+                                                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#fffbeb] border border-[#fde68a] text-[#92400e] text-[11.5px] font-bold tabular-nums"
+                                                    >
+                                                        <Star className="w-3.5 h-3.5 fill-[#f59e0b] text-[#f59e0b]" aria-hidden="true" />
+                                                        <span>{currentMenu.menuItem.avgRating.toFixed(1)}</span>
+                                                        <span className="font-medium text-[#b45309]">({currentMenu.menuItem.ratingCount})</span>
+                                                    </span>
+                                                ) : (
+                                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#f5f5f4] text-[#78716c] text-[11px] font-medium">
+                                                        <Star className="w-3 h-3 text-[#a8a29e]" aria-hidden="true" />
+                                                        <span>Belum ada rating</span>
+                                                    </span>
+                                                )
+                                            )}
+                                        </div>
                                     </div>
 
                                     {currentMenu?.menuItem.description && (
@@ -444,8 +478,8 @@ export function MenuDetailModal({
                                         </p>
                                     )}
 
-                                    {/* Shift & Canteen info or selectors */}
-                                    {allowShiftCanteenEdit && canUserOrder ? (
+                                    {/* Shift & Canteen info or selectors (hidden on full-day holiday) */}
+                                    {!isHolidayClosed && (allowShiftCanteenEdit && canUserOrder ? (
                                         <div className="space-y-2.5 pt-1 border-t border-[#f0efed]">
                                             {shifts.length > 0 && (
                                                 <div>
@@ -532,7 +566,7 @@ export function MenuDetailModal({
                                                 )}
                                             </div>
                                         )
-                                    )}
+                                    ))}
 
                                     {/* E-commerce Add / Remove Action Box */}
                                     <div className="pt-1">

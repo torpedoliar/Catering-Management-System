@@ -4,6 +4,7 @@ import { AuthRequest, authMiddleware, adminMiddleware } from '../middleware/auth
 import { sseManager } from '../controllers/sse.controller';
 import { getNow } from '../services/time.service';
 import { getCachedSettings } from '../services/cache.service';
+import { getMenuRatingMap } from '../utils/weeklyMenu';
 import { toZonedTime } from 'date-fns-tz';
 
 const TIMEZONE = 'Asia/Jakarta';
@@ -99,6 +100,8 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
             }
         });
 
+        const ratingMap = await getMenuRatingMap(weeklyMenus.map(m => m.menuItem.id));
+
         // Organize by day
         const dailyMenus = dates.map((date, index) => {
             const dayOfWeek = date.getDay();
@@ -108,21 +111,26 @@ router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
                 date: date.toISOString().split('T')[0],
                 dayOfWeek,
                 dayName: dayNames[dayOfWeek],
-                menus: dayMenus.map(m => ({
-                    id: m.id,
-                    menuMode: m.menuMode,
-                    shiftId: m.shiftId,
-                    shiftName: m.shift?.name || null,
-                    notes: m.notes,
-                    menuItem: {
-                        id: m.menuItem.id,
-                        name: m.menuItem.name,
-                        description: m.menuItem.description,
-                        imageUrl: m.menuItem.imageUrl,
-                        category: m.menuItem.category,
-                        vendor: m.menuItem.vendor
-                    }
-                }))
+                menus: dayMenus.map(m => {
+                    const rating = ratingMap.get(m.menuItem.id);
+                    return {
+                        id: m.id,
+                        menuMode: m.menuMode,
+                        shiftId: m.shiftId,
+                        shiftName: m.shift?.name || null,
+                        notes: m.notes,
+                        menuItem: {
+                            id: m.menuItem.id,
+                            name: m.menuItem.name,
+                            description: m.menuItem.description,
+                            imageUrl: m.menuItem.imageUrl,
+                            category: m.menuItem.category,
+                            avgRating: rating?.avgRating ?? null,
+                            ratingCount: rating?.ratingCount ?? 0,
+                            vendor: m.menuItem.vendor
+                        }
+                    };
+                })
             };
         });
 
@@ -165,6 +173,8 @@ async function getMenusForDay(target: Date) {
         }
     });
 
+    const ratingMap = await getMenuRatingMap(menus.map(m => m.menuItem.id));
+
     const y = target.getFullYear();
     const m = String(target.getMonth() + 1).padStart(2, '0');
     const d = String(target.getDate()).padStart(2, '0');
@@ -173,21 +183,26 @@ async function getMenusForDay(target: Date) {
     return {
         date: dateKey,
         dayName: dayNames[dayOfWeek],
-        menus: menus.map(m => ({
-            id: m.id,
-            menuMode: m.menuMode,
-            shiftId: m.shiftId,
-            shiftName: m.shift?.name || null,
-            notes: m.notes,
-            menuItem: {
-                id: m.menuItem.id,
-                name: m.menuItem.name,
-                description: m.menuItem.description,
-                imageUrl: m.menuItem.imageUrl,
-                category: m.menuItem.category,
-                vendor: m.menuItem.vendor
-            }
-        }))
+        menus: menus.map(m => {
+            const rating = ratingMap.get(m.menuItem.id);
+            return {
+                id: m.id,
+                menuMode: m.menuMode,
+                shiftId: m.shiftId,
+                shiftName: m.shift?.name || null,
+                notes: m.notes,
+                menuItem: {
+                    id: m.menuItem.id,
+                    name: m.menuItem.name,
+                    description: m.menuItem.description,
+                    imageUrl: m.menuItem.imageUrl,
+                    category: m.menuItem.category,
+                    avgRating: rating?.avgRating ?? null,
+                    ratingCount: rating?.ratingCount ?? 0,
+                    vendor: m.menuItem.vendor
+                }
+            };
+        })
     };
 }
 
