@@ -1478,24 +1478,33 @@ export default function OrderPage() {
             </Modal>
 
             {/* Menu Selection & Detail Modal */}
-            <MenuDetailModal
-                days={detailDays}
-                activeDate={activeDetailDate}
-                onChangeDate={setActiveDetailDate}
-                onClose={() => setActiveDetailDate(null)}
-                selectedDates={selectedDates}
-                onToggleDate={toggleDateSelection}
-                onSubmitOrder={handleBulkOrder}
-                isOrdering={isOrdering}
-                canUserOrder={user?.role !== 'VENDOR'}
-                canSubmitOrder={canSubmitFromCart}
-                activeShiftLabel={
-                    activeShiftObj
-                        ? `${activeShiftObj.name} (${activeShiftObj.startTime}–${activeShiftObj.endTime})`
-                        : undefined
-                }
-                activeCanteenLabel={activeCanteenObj?.name}
-            />
+            {(() => {
+                const detailOrder = activeDetailDate
+                    ? availableDates.find((d) => d.date === activeDetailDate)?.existingOrder
+                    : undefined;
+                const shiftLabelObj = detailOrder?.shift || activeShiftObj;
+                const canteenLabelObj = detailOrder ? detailOrder.canteen : activeCanteenObj;
+                return (
+                    <MenuDetailModal
+                        days={detailDays}
+                        activeDate={activeDetailDate}
+                        onChangeDate={setActiveDetailDate}
+                        onClose={() => setActiveDetailDate(null)}
+                        selectedDates={selectedDates}
+                        onToggleDate={toggleDateSelection}
+                        onSubmitOrder={handleBulkOrder}
+                        isOrdering={isOrdering}
+                        canUserOrder={user?.role !== 'VENDOR'}
+                        canSubmitOrder={canSubmitFromCart}
+                        activeShiftLabel={
+                            shiftLabelObj
+                                ? `${shiftLabelObj.name} (${shiftLabelObj.startTime}–${shiftLabelObj.endTime})`
+                                : undefined
+                        }
+                        activeCanteenLabel={canteenLabelObj?.name}
+                    />
+                );
+            })()}
         </div>
     );
 }

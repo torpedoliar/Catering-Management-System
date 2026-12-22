@@ -145,7 +145,7 @@ export default function HistoryPage() {
     const [editShiftId, setEditShiftId] = useState('');
     const [editCanteenId, setEditCanteenId] = useState('');
     const [editShifts, setEditShifts] = useState<Array<{ id: string; name: string; startTime: string; endTime: string; canOrder: boolean }>>([]);
-    const [editCanteens, setEditCanteens] = useState<Array<{ id: string; name: string; location: string | null }>>([]);
+    const [editCanteens, setEditCanteens] = useState<Array<{ id: string; name: string; location: string | null; canteenShifts?: Array<{ shift: { id: string } }> }>>([]);
     const [isLoadingEditOpts, setIsLoadingEditOpts] = useState(false);
     const [isSavingEdit, setIsSavingEdit] = useState(false);
 
@@ -277,6 +277,21 @@ export default function HistoryPage() {
             setIsLoadingEditOpts(false);
         }
     }, []);
+
+    // Keep edit canteen valid when user changes shift in Edit Order modal
+    useEffect(() => {
+        if (!showEditModal || user?.preferredCanteenId || editCanteens.length === 0 || !editShiftId) return;
+        const isAllowed = (c: { canteenShifts?: Array<{ shift: { id: string } }> }) =>
+            !c.canteenShifts ||
+            c.canteenShifts.length === 0 ||
+            c.canteenShifts.some((cs) => cs.shift.id === editShiftId);
+        const current = editCanteens.find((c) => c.id === editCanteenId);
+        if (current && isAllowed(current)) return;
+        const firstValid = editCanteens.find(isAllowed);
+        if (firstValid && firstValid.id !== editCanteenId) {
+            setEditCanteenId(firstValid.id);
+        }
+    }, [showEditModal, editShiftId, editCanteenId, editCanteens, user?.preferredCanteenId]);
 
     const todayKey = getLocalDateString();
 
@@ -843,12 +858,20 @@ export default function HistoryPage() {
                             disabled={isLoadingEditOpts || !!user?.preferredCanteenId}
                             onChange={(e) => setEditCanteenId(e.target.value)}
                         >
-                            {editCanteens.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                    {c.name}
-                                    {c.location ? ` (${c.location})` : ''}
-                                </option>
-                            ))}
+                            {editCanteens.map((c) => {
+                                const shiftUnsupported =
+                                    !!editShiftId &&
+                                    !!c.canteenShifts &&
+                                    c.canteenShifts.length > 0 &&
+                                    !c.canteenShifts.some((cs) => cs.shift.id === editShiftId);
+                                return (
+                                    <option key={c.id} value={c.id} disabled={shiftUnsupported}>
+                                        {c.name}
+                                        {c.location ? ` (${c.location})` : ''}
+                                        {shiftUnsupported ? ' — Tidak melayani shift ini' : ''}
+                                    </option>
+                                );
+                            })}
                         </Select>
                     )}
 

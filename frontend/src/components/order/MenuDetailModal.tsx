@@ -129,11 +129,25 @@ export function MenuDetailModal({
     const activeDay = activeIdx >= 0 ? days[activeIdx] : null;
     const isOpen = !!activeDay;
 
-    // Reset sub-menu index & zoom when switching day
+    // Reset sub-menu index & zoom when switching day (aligning with selected shift when editable)
+    const activeMenus = useMemo(() => activeDay?.menus || [], [activeDay]);
+    const activeMenusRef = useRef(activeMenus);
+    activeMenusRef.current = activeMenus;
+    const selectedShiftIdRef = useRef(selectedShiftId);
+    selectedShiftIdRef.current = selectedShiftId;
+
     useEffect(() => {
-        setActiveMenuIdx(0);
+        const list = activeMenusRef.current;
+        const shiftId = selectedShiftIdRef.current;
+        if (allowShiftCanteenEdit && shiftId && list.length > 0) {
+            const exactIdx = list.findIndex((m) => m.shiftId === shiftId);
+            const fallbackIdx = exactIdx >= 0 ? exactIdx : list.findIndex((m) => !m.shiftId);
+            setActiveMenuIdx(fallbackIdx >= 0 ? fallbackIdx : 0);
+        } else {
+            setActiveMenuIdx(0);
+        }
         setIsZoomed(false);
-    }, [activeDate]);
+    }, [activeDate, allowShiftCanteenEdit]);
 
     // Sync native <dialog> modal open/close state
     useEffect(() => {
@@ -213,9 +227,30 @@ export function MenuDetailModal({
 
     const dayMap = useMemo(() => new Map(days.map((d) => [d.date, d])), [days]);
 
-    const menus = activeDay?.menus || [];
+    const menus = activeMenus;
     const safeMenuIdx = activeMenuIdx < menus.length ? activeMenuIdx : 0;
     const currentMenu = menus[safeMenuIdx] || null;
+
+    const handleSelectMenuThumbnail = (idx: number, menuShiftId: string | null) => {
+        setActiveMenuIdx(idx);
+        if (!allowShiftCanteenEdit || !menuShiftId || !onSelectShift || menuShiftId === selectedShiftId) {
+            return;
+        }
+        const targetShift = shifts.find((s) => s.id === menuShiftId);
+        if (targetShift && targetShift.canOrder !== false) {
+            onSelectShift(menuShiftId);
+        }
+    };
+
+    const handleSelectShiftButton = (shiftId: string) => {
+        onSelectShift?.(shiftId);
+        if (menus.length === 0) return;
+        const exactIdx = menus.findIndex((m) => m.shiftId === shiftId);
+        const matchIdx = exactIdx >= 0 ? exactIdx : menus.findIndex((m) => !m.shiftId);
+        if (matchIdx >= 0) {
+            setActiveMenuIdx(matchIdx);
+        }
+    };
 
     const isSelected = activeDay ? selectedDates.includes(activeDay.date) : false;
     const canSelectThisDay = !!(
@@ -387,7 +422,7 @@ export function MenuDetailModal({
                                                     <button
                                                         key={m.id}
                                                         type="button"
-                                                        onClick={() => setActiveMenuIdx(idx)}
+                                                        onClick={() => handleSelectMenuThumbnail(idx, m.shiftId)}
                                                         className={[
                                                             'flex items-center gap-2 px-2 py-1.5 rounded-[10px] border text-left flex-shrink-0 cursor-pointer transition-colors max-w-[200px]',
                                                             active
@@ -495,7 +530,7 @@ export function MenuDetailModal({
                                                                     key={s.id}
                                                                     type="button"
                                                                     disabled={disabled}
-                                                                    onClick={() => onSelectShift?.(s.id)}
+                                                                    onClick={() => handleSelectShiftButton(s.id)}
                                                                     className={[
                                                                         'px-2.5 py-1.5 rounded-[9px] text-[12px] font-semibold border transition-colors cursor-pointer',
                                                                         active
@@ -678,7 +713,15 @@ export function MenuDetailModal({
                                         </div>
                                         <div className="text-[11px] text-[#78716c]">
                                             {selectedDates.length > 0
-                                                ? `${selectedDates.length} porsi · 1 porsi per hari`
+                                                ? (activeDay.hasOrder && !allowShiftCanteenEdit
+                                                    ? `${selectedDates.length} porsi · 1 porsi per hari`
+                                                    : [
+                                                        `${selectedDates.length} porsi`,
+                                                        activeShiftLabel,
+                                                        activeCanteenLabel,
+                                                    ]
+                                                        .filter(Boolean)
+                                                        .join(' · '))
                                                 : 'Pilih menu lalu klik Tambah'}
                                         </div>
                                     </div>

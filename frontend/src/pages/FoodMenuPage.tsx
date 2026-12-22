@@ -459,6 +459,21 @@ export default function FoodMenuPage() {
         }
     }, [authLoading, canteens, selectedShift, selectedCanteen, user?.preferredCanteenId]);
 
+    // Prune selected dates that became invalid after SSE/cutoff/holiday/order refresh
+    useEffect(() => {
+        if (Object.keys(shiftsByDate).length === 0 || selectedDates.length === 0) return;
+        const next = selectedDates.filter((dateStr) => {
+            if (orderedDates.has(dateStr) || isDateBlacklistedFor(dateStr)) return false;
+            const dayShifts = shiftsByDate[dateStr];
+            if (!dayShifts) return false;
+            if (!selectedShift) return dayShifts.some((s) => s.canOrder);
+            return !!dayShifts.find((s) => s.id === selectedShift)?.canOrder;
+        });
+        if (next.length !== selectedDates.length) {
+            setSelectedDates(next);
+        }
+    }, [shiftsByDate, orderedDates, selectedDates, selectedShift, isDateBlacklistedFor]);
+
     const openMenuModalForDate = (dateKey: string, preferredShiftIds?: string[]) => {
         const dayShifts = shiftsByDate[dateKey] || [];
         if (selectedDates.length === 0 && dayShifts.length > 0) {
@@ -993,6 +1008,8 @@ export default function FoodMenuPage() {
                 isOrdering={isOrdering}
                 canUserOrder={canOrder}
                 canSubmitOrder={canSubmitFromCart}
+                activeShiftLabel={activeShiftName || undefined}
+                activeCanteenLabel={activeCanteenObj?.name}
                 allowShiftCanteenEdit={true}
                 shifts={activeDayShifts}
                 selectedShiftId={selectedShift}
