@@ -158,9 +158,10 @@ export default function OrderPage() {
     const [canteens, setCanteens] = useState<Canteen[]>([]);
     const [selectedCanteen, setSelectedCanteen] = useState<string>('');
 
-    const [selectedDate] = useState<string>(getLocalDateString());
+    const [selectedDate, setSelectedDate] = useState<string>(getLocalDateString());
     const [maxOrderDaysAhead, setMaxOrderDaysAhead] = useState(7);
     const [todayOrder, setTodayOrder] = useState<Order | null>(null);
+    const serverTimeRef = useRef<{ serverMs: number; clientMs: number } | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isOrdering, setIsOrdering] = useState(false);
 
@@ -193,6 +194,13 @@ export default function OrderPage() {
                 api.get('/api/canteens'),
             ]);
             const loadedShifts: Shift[] = shiftsRes.data.shifts || [];
+            if (shiftsRes.data.serverTime) {
+                const iso = String(shiftsRes.data.serverTime);
+                const wallMs = Date.parse(iso.endsWith('Z') ? iso : `${iso}Z`);
+                if (!Number.isNaN(wallMs)) {
+                    serverTimeRef.current = { serverMs: wallMs, clientMs: Date.now() };
+                }
+            }
             setShifts(loadedShifts);
             setTodayOrder(orderRes.data.order || null);
             setMaxOrderDaysAhead(settingsRes.data.maxOrderDaysAhead || 7);
@@ -307,6 +315,19 @@ export default function OrderPage() {
         loadUpcomingMenus();
     }, [loadUpcomingMenus]);
 
+    // Roll over selectedDate automatically when a tab stays open past midnight (24h operations)
+    useEffect(() => {
+        const id = window.setInterval(() => {
+            const currentDay = getLocalDateString();
+            if (currentDay !== selectedDate) {
+                setSelectedDate(currentDay);
+                loadBulkData();
+                loadUpcomingMenus();
+            }
+        }, 60_000);
+        return () => window.clearInterval(id);
+    }, [selectedDate, loadBulkData, loadUpcomingMenus]);
+
     useEffect(() => {
         const allDateKeys = availableDates.map((d) => d.date);
         const missing = allDateKeys.filter((d) => !fetchedMenuDatesRef.current.has(d));
@@ -330,6 +351,28 @@ export default function OrderPage() {
         });
     }, [availableDates]);
 
+    const getShiftStatusForDate = useCallback(
+        (d: DateInfo, shiftId: string) => {
+            if (!shiftId) {
+                const holiday = d.shifts.find((s) => s.holiday?.isFullday)?.holiday || null;
+                return {
+                    shiftInfo: undefined,
+                    holiday,
+                    canOrder: d.shifts.some((s) => s.canOrder),
+                };
+            }
+            const shiftInfo = d.shifts.find((s) => s.id === shiftId);
+            const fulldayHoliday = d.shifts.find((s) => s.holiday?.isFullday)?.holiday;
+            const holiday = shiftInfo?.holiday || fulldayHoliday || null;
+            return {
+                shiftInfo,
+                holiday,
+                canOrder: shiftInfo ? shiftInfo.canOrder : false,
+            };
+        },
+        []
+    );
+
     // Pre-select date when navigated from FoodMenuPage via /?date=YYYY-MM-DD
     useEffect(() => {
         const target = preselectDateRef.current;
@@ -337,11 +380,17 @@ export default function OrderPage() {
         preselectDateRef.current = null;
         const match = availableDates.find((d) => d.date === target);
         if (match) {
-            const hasAvail = match.shifts.some((s) => s.canOrder);
+            const openShift = selectedShift
+                ? match.shifts.find((s) => s.id === selectedShift && s.canOrder) ||
+                  match.shifts.find((s) => s.canOrder)
+                : match.shifts.find((s) => s.canOrder);
             const blocked = user?.isBlacklisted
                 ? !user.blacklistEndDate || target <= formatOrderDate(user.blacklistEndDate)
                 : false;
-            if (!match.hasOrder && hasAvail && !blocked) {
+            if (!match.hasOrder && openShift && !blocked) {
+                if (openShift.id !== selectedShift) {
+                    setSelectedShift(openShift.id);
+                }
                 setSelectedDates((prev) => (prev.includes(target) ? prev : [...prev, target].sort()));
             }
         }
@@ -350,7 +399,7 @@ export default function OrderPage() {
             next.delete('date');
             setSearchParams(next, { replace: true });
         }
-    }, [availableDates, user?.isBlacklisted, user?.blacklistEndDate, searchParams, setSearchParams]);
+    }, [availableDates, selectedShift, user?.isBlacklisted, user?.blacklistEndDate, searchParams, setSearchParams]);
 
     const handleSSERefresh = useCallback(() => {
         loadData();
@@ -365,42 +414,104 @@ export default function OrderPage() {
     });
 
     const availableShiftsForBulk = useMemo(() => {
-        if (selectedDates.length === 0) {
-            const nonHolidayToday = shifts.filter((s) => !s.holiday);
-            if (nonHolidayToday.length > 0) return nonHolidayToday;
-
-            const upcomingMap = new Map<string, Shift>();
-            for (const info of availableDates) {
-                for (const s of info.shifts) {
-                    if (s.canOrder && !s.holiday && !upcomingMap.has(s.id)) {
-                        upcomingMap.set(s.id, s);
-                    }
-                }
-            }
-            return Array.from(upcomingMap.values());
-        }
         const map = new Map<string, Shift>();
-        for (const dateStr of selectedDates) {
-            const info = availableDates.find((d) => d.date === dateStr);
-            if (info) {
-                for (const s of info.shifts) {
-                    if (s.canOrder && !s.holiday && !map.has(s.id)) {
-                        map.set(s.id, s);
-                    }
-                }
+        for (const s of shifts) {
+            if (!map.has(s.id)) map.set(s.id, s);
+        }
+        for (const info of availableDates) {
+            for (const s of info.shifts) {
+                if (!map.has(s.id)) map.set(s.id, s);
             }
         }
-        return Array.from(map.values());
-    }, [selectedDates, availableDates, shifts]);
+        const todayInfo = availableDates.find((d) => d.date === selectedDate);
+        return Array.from(map.values()).map((base) => {
+            const todayShift = todayInfo?.shifts.find((ds) => ds.id === base.id) || base;
+            const hasOrderableDate = availableDates.some((d) =>
+                d.shifts.some((ds) => ds.id === base.id && ds.canOrder)
+            );
+            return {
+                ...base,
+                canOrderToday: todayShift.canOrder,
+                todayHoliday: todayShift.holiday || null,
+                hasOrderableDate: availableDates.length > 0 ? hasOrderableDate : true,
+            };
+        });
+    }, [shifts, availableDates, selectedDate]);
 
-    // Auto-select first valid shift if current selection is empty or unavailable
+    // Auto-select first valid shift if current selection is empty, missing, or has no orderable dates
     useEffect(() => {
         const list = availableShiftsForBulk;
-        if (list.length > 0 && !list.some((s) => s.id === selectedShift)) {
-            const first = list.find((s) => s.canOrder) || list[0];
-            if (first) setSelectedShift(first.id);
+        if (list.length === 0) return;
+        const current = list.find((s) => s.id === selectedShift);
+        const hasAnyOrderable = list.some((s) => s.hasOrderableDate);
+        if (!current || (!current.hasOrderableDate && hasAnyOrderable)) {
+            const first =
+                list.find((s) => s.canOrderToday) ||
+                list.find((s) => s.hasOrderableDate) ||
+                list[0];
+            if (first && first.id !== selectedShift) setSelectedShift(first.id);
         }
     }, [availableShiftsForBulk, selectedShift]);
+
+    // Auto-switch canteen when switching shift if current canteen does not serve it (and isn't locked)
+    useEffect(() => {
+        if (authLoading || user?.preferredCanteenId || canteens.length === 0 || !selectedShift) return;
+        const current = canteens.find((c) => c.id === selectedCanteen);
+        const isCurrentInvalid =
+            !current ||
+            (current.canteenShifts &&
+                current.canteenShifts.length > 0 &&
+                !current.canteenShifts.some((cs) => cs.shift.id === selectedShift));
+        if (!isCurrentInvalid) return;
+        const firstValid = canteens.find(
+            (c) =>
+                !c.canteenShifts ||
+                c.canteenShifts.length === 0 ||
+                c.canteenShifts.some((cs) => cs.shift.id === selectedShift)
+        );
+        if (firstValid && firstValid.id !== selectedCanteen) {
+            setSelectedCanteen(firstValid.id);
+        }
+    }, [authLoading, canteens, selectedShift, selectedCanteen, user?.preferredCanteenId]);
+
+    // Prune selected dates that became invalid after SSE/cutoff/holiday refresh
+    useEffect(() => {
+        if (availableDates.length === 0 || selectedDates.length === 0) return;
+        const next = selectedDates.filter((dateStr) => {
+            const info = availableDates.find((d) => d.date === dateStr);
+            if (!info || info.hasOrder) return false;
+            const blocked = user?.isBlacklisted
+                ? !user.blacklistEndDate || dateStr <= formatOrderDate(user.blacklistEndDate)
+                : false;
+            if (blocked) return false;
+            return getShiftStatusForDate(info, selectedShift).canOrder;
+        });
+        if (next.length !== selectedDates.length) {
+            setSelectedDates(next);
+        }
+    }, [availableDates, selectedDates, selectedShift, user?.isBlacklisted, user?.blacklistEndDate, getShiftStatusForDate]);
+
+    const handleSelectShift = useCallback(
+        (shiftId: string) => {
+            setSelectedShift(shiftId);
+            if (selectedDates.length === 0) return;
+            const next = selectedDates.filter((dateStr) => {
+                const info = availableDates.find((d) => d.date === dateStr);
+                if (!info) return false;
+                return getShiftStatusForDate(info, shiftId).canOrder;
+            });
+            const removedCount = selectedDates.length - next.length;
+            if (removedCount > 0) {
+                setSelectedDates(next);
+                const shiftName =
+                    availableShiftsForBulk.find((s) => s.id === shiftId)?.name || 'shift terpilih';
+                toast(
+                    `${removedCount} tanggal dihapus karena lewat batas waktu/libur untuk ${shiftName}`
+                );
+            }
+        },
+        [availableDates, availableShiftsForBulk, getShiftStatusForDate, selectedDates]
+    );
 
     const toggleDateSelection = (dateStr: string) => {
         setSelectedDates((prev) =>
@@ -408,15 +519,26 @@ export default function OrderPage() {
         );
     };
 
-    const isDateBlacklistedFor = (dateStr: string) => {
-        if (!user?.isBlacklisted) return false;
-        if (!user.blacklistEndDate) return true;
-        return dateStr <= formatOrderDate(user.blacklistEndDate);
-    };
+    const isDateBlacklistedFor = useCallback(
+        (dateStr: string) => {
+            if (!user?.isBlacklisted) return false;
+            if (!user.blacklistEndDate) return true;
+            const endKey = formatOrderDate(user.blacklistEndDate);
+            // Matches backend blacklistMiddleware: while a blacklist is active, all orders are blocked.
+            if (endKey > selectedDate) return true;
+            return dateStr <= endKey;
+        },
+        [user?.isBlacklisted, user?.blacklistEndDate, selectedDate]
+    );
 
     const selectAllAvailableDates = () => {
         const selectable = availableDates
-            .filter((d) => !d.hasOrder && d.shifts.some((s) => s.canOrder) && !isDateBlacklistedFor(d.date))
+            .filter(
+                (d) =>
+                    !d.hasOrder &&
+                    getShiftStatusForDate(d, selectedShift).canOrder &&
+                    !isDateBlacklistedFor(d.date)
+            )
             .map((d) => d.date);
         setSelectedDates(selectable);
     };
@@ -524,17 +646,31 @@ export default function OrderPage() {
     };
 
     const isCancelLocked = useCallback((order: Order) => {
-        const now = new Date();
         const orderKey = formatOrderDate(order.orderDate);
-        const todayKey = getLocalDateString(now);
+        // Use server Fake-UTC clock (aligned with backend) when available
+        const wallNowMs = serverTimeRef.current
+            ? serverTimeRef.current.serverMs + (Date.now() - serverTimeRef.current.clientMs)
+            : Date.now() - new Date().getTimezoneOffset() * 60_000;
+        const wallNow = new Date(wallNowMs);
+        const todayKey = wallNow.toISOString().slice(0, 10);
+        if (orderKey < todayKey) return true;
         if (orderKey === todayKey) {
+            const shiftInfo = shifts.find((s) => s.id === order.shift.id);
+            if (shiftInfo && !shiftInfo.canOrder) return true;
             const [startHour, startMin] = order.shift.startTime.split(':').map(Number);
-            const shiftStartObj = new Date(now);
-            shiftStartObj.setHours(startHour, startMin, 0, 0);
-            return now.getTime() >= shiftStartObj.getTime();
+            const shiftStartMs = Date.UTC(
+                wallNow.getUTCFullYear(),
+                wallNow.getUTCMonth(),
+                wallNow.getUTCDate(),
+                startHour,
+                startMin,
+                0,
+                0
+            );
+            return wallNowMs >= shiftStartMs;
         }
         return false;
-    }, []);
+    }, [shifts]);
 
     const getMenusForDate = useCallback(
         (dateStr: string, shiftId?: string): DailyMenuPreview[] => {
@@ -571,9 +707,8 @@ export default function OrderPage() {
                     d.hasOrder && d.existingOrder?.shift?.id
                         ? d.existingOrder.shift.id
                         : selectedShift;
-                const blocked = user?.isBlacklisted
-                    ? !user.blacklistEndDate || d.date <= formatOrderDate(user.blacklistEndDate)
-                    : false;
+                const { canOrder: canOrderForShift, holiday } = getShiftStatusForDate(d, selectedShift);
+                const blocked = isDateBlacklistedFor(d.date);
                 return {
                     date: d.date,
                     dayName: d.dayName,
@@ -581,13 +716,13 @@ export default function OrderPage() {
                     chipLabel: parseDateParts(d.date).chipLabel,
                     isToday: d.isToday,
                     hasOrder: d.hasOrder,
-                    canOrder: d.shifts.some((s) => s.canOrder),
+                    canOrder: canOrderForShift,
                     isBlocked: blocked,
-                    holidayName: d.shifts[0]?.holiday?.name || null,
+                    holidayName: holiday?.name || null,
                     menus: getMenusForDate(d.date, shiftForMenus),
                 };
             }),
-        [availableDates, selectedShift, user?.isBlacklisted, user?.blacklistEndDate, getMenusForDate]
+        [availableDates, selectedShift, isDateBlacklistedFor, getMenusForDate, getShiftStatusForDate]
     );
 
     if (isLoading) {
@@ -695,7 +830,7 @@ export default function OrderPage() {
                         <div className="mt-3.5 bg-[rgba(255,255,255,0.08)] rounded-[12px] px-3.5 py-3 flex items-center gap-3">
                             <div className="flex-1 min-w-0">
                                 <div className="text-[12px] text-[#94a3b8] truncate">
-                                    Makan hari ini · {todayOrder.shift.name}
+                                    {formatOrderDate(todayOrder.orderDate) < selectedDate ? 'Shift malam aktif' : 'Makan hari ini'} · {todayOrder.shift.name}
                                 </div>
                                 <div className="text-[15px] font-bold mt-0.5 truncate">
                                     {todayOrder.shift.breakStartTime && todayOrder.shift.breakEndTime
@@ -732,7 +867,7 @@ export default function OrderPage() {
                     <div className="text-[13.5px] leading-relaxed text-[#1c1917]">
                         {user.isBlacklisted ? (
                             <>
-                                <b>Akun sedang dibatasi.</b> Anda tidak dapat memesan untuk tanggal selama masa blokir, namun masih dapat memesan untuk tanggal setelah masa blokir berakhir.
+                                <b>Akun sedang dibatasi.</b> Anda tidak dapat membuat atau mengubah pesanan selama masa blokir aktif{user.blacklistEndDate ? ` hingga ${formatOrderDate(user.blacklistEndDate)}` : ''}.
                             </>
                         ) : (
                             <>
@@ -760,7 +895,7 @@ export default function OrderPage() {
                             <div>
                                 <div className="flex items-center gap-2">
                                     <h2 className="m-0 text-[15px] font-bold text-[#1c1917]">
-                                        Pesanan hari ini · {todayOrder.shift.name}
+                                        {formatOrderDate(todayOrder.orderDate) < selectedDate ? 'Shift malam aktif' : 'Pesanan hari ini'} · {todayOrder.shift.name}
                                     </h2>
                                     <Badge variant={todayOrder.status === 'PICKED_UP' ? 'success' : 'info'}>
                                         {todayOrder.status === 'PICKED_UP' ? 'Sudah diambil' : 'Menunggu'}
@@ -847,14 +982,14 @@ export default function OrderPage() {
                                         </div>
                                     ) : availableShiftsForBulk.map((s) => {
                                         const on = selectedShift === s.id;
-                                        const disabled = !s.canOrder && selectedDates.length === 0;
+                                        const disabled = !s.hasOrderableDate;
                                         return (
                                             <button
                                                 key={s.id}
                                                 type="button"
                                                 aria-pressed={on}
                                                 disabled={disabled}
-                                                onClick={() => setSelectedShift(s.id)}
+                                                onClick={() => handleSelectShift(s.id)}
                                                 className={[
                                                     'flex items-center gap-3 px-3.5 py-2.5 rounded-[11px] text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]',
                                                     on
@@ -879,6 +1014,11 @@ export default function OrderPage() {
                                                         {s.breakStartTime && s.breakEndTime
                                                             ? ` · istirahat ${s.breakStartTime}–${s.breakEndTime}`
                                                             : ''}
+                                                        {!disabled && availableDates.length > 0 && !s.canOrderToday && (
+                                                            <span className="text-[#b45309] font-medium">
+                                                                {s.todayHoliday ? ' · Hari ini libur' : ' · Hari ini lewat batas'}
+                                                            </span>
+                                                        )}
                                                     </span>
                                                 </span>
                                             </button>
@@ -971,11 +1111,12 @@ export default function OrderPage() {
                         ) : (
                             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                                 {availableDates.map((d) => {
-                                    const hasAvail = d.shifts.some((s) => s.canOrder);
+                                    const { canOrder: hasAvail, holiday } = getShiftStatusForDate(d, selectedShift);
                                     const blocked = isDateBlacklistedFor(d.date);
                                     const disabled = d.hasOrder || !hasAvail || blocked;
+                                    const isMuted = !d.hasOrder && (!hasAvail || blocked);
                                     const on = selectedDates.includes(d.date);
-                                    const holidayName = d.shifts[0]?.holiday?.name;
+                                    const holidayName = holiday?.name;
                                     const dayMenus = getMenusForDate(
                                         d.date,
                                         d.hasOrder && d.existingOrder?.shift?.id
@@ -992,7 +1133,7 @@ export default function OrderPage() {
                                                 : holidayName
                                                     ? { label: `Libur`, cls: 'bg-[#fee2e2] text-[#991b1b]' }
                                                     : !hasAvail
-                                                        ? { label: 'Lewat batas', cls: 'bg-[#f5f5f4] text-[#78716c]' }
+                                                        ? { label: 'Lewat batas', cls: 'bg-[#e7e5e4] text-[#57534e]' }
                                                         : { label: 'Tersedia', cls: 'bg-[#f5f5f4] text-[#57534e]' };
 
                                     return (
@@ -1015,7 +1156,7 @@ export default function OrderPage() {
                                                     : d.hasOrder
                                                         ? 'border border-[#bbf7d0] bg-[#f0fdf4]/50 hover:border-[#86efac]'
                                                         : disabled
-                                                            ? 'border border-[#f0efed] bg-[#fafaf9] opacity-80 hover:opacity-100 hover:border-[#d6d3d1]'
+                                                            ? 'border border-[#e7e5e4] bg-[#f5f5f4]/80 opacity-75 hover:opacity-95 hover:border-[#d6d3d1]'
                                                             : 'border border-[#e7e5e4] bg-[#fff] hover:border-[#f59e0b]/70 hover:shadow-sm',
                                             ].join(' ')}
                                         >
@@ -1026,7 +1167,9 @@ export default function OrderPage() {
                                                         ? 'bg-[#fef3c7]/60 border-[#fde68a]'
                                                         : d.hasOrder
                                                             ? 'bg-[#dcfce7]/40 border-[#bbf7d0]'
-                                                            : 'bg-[#fafaf9] border-[#f0efed]'
+                                                            : isMuted
+                                                                ? 'bg-[#f5f5f4] border-[#e7e5e4]'
+                                                                : 'bg-[#fafaf9] border-[#f0efed]'
                                                 }`}
                                             >
                                                 <div className="flex items-center gap-2 min-w-0">
@@ -1037,7 +1180,7 @@ export default function OrderPage() {
                                                                 : d.hasOrder
                                                                     ? 'bg-[#16a34a] text-[#fff]'
                                                                     : disabled
-                                                                        ? 'bg-[#e7e5e4] text-[#78716c]'
+                                                                        ? 'bg-[#d6d3d1] text-[#57534e]'
                                                                         : 'bg-[#1c1917] text-[#fff]'
                                                         }`}
                                                     >
@@ -1049,10 +1192,10 @@ export default function OrderPage() {
                                                         </span>
                                                     </div>
                                                     <div className="min-w-0">
-                                                        <div className="text-[13px] font-bold text-[#1c1917] truncate flex items-center gap-1.5">
+                                                        <div className={`text-[13px] font-bold truncate flex items-center gap-1.5 ${isMuted ? 'text-[#57534e]' : 'text-[#1c1917]'}`}>
                                                             <span>{d.dayName}</span>
                                                             {d.isToday && (
-                                                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#fef3c7] text-[#92400e]">
+                                                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${isMuted ? 'bg-[#e7e5e4] text-[#57534e]' : 'bg-[#fef3c7] text-[#92400e]'}`}>
                                                                     Hari ini
                                                                 </span>
                                                             )}
@@ -1072,7 +1215,7 @@ export default function OrderPage() {
                                             </div>
 
                                             {/* Inline Food Menu Body */}
-                                            <div className="p-3 flex-1 flex flex-col justify-center">
+                                            <div className={`p-3 flex-1 flex flex-col justify-center ${isMuted ? 'grayscale' : ''}`}>
                                                 {dayMenus.length === 0 ? (
                                                     <div className="flex items-center gap-2.5 py-2 text-[#a8a29e]">
                                                         <div className="w-10 h-10 rounded-[9px] bg-[#f5f5f4] flex items-center justify-center flex-shrink-0">

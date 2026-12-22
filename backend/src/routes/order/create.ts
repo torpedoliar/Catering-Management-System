@@ -23,6 +23,7 @@ import {
     createOrderSchema,
     apiRateLimitMiddleware,
     cutoffMiddleware,
+    getAllowedShiftIdsForUser,
     parseDateToCateringTime,
 } from './shared';
 import { parseOrderDate, toOrderDateKey } from '../../utils/orderDate';
@@ -32,7 +33,7 @@ import { createOrderWithCapacityCheck, runSerializable } from '../../services/or
 const router = Router();
 
 // Create order (with blacklist validation, rate limiting, cutoff validated per selected date inside)
-router.post('/', authMiddleware, blockVendorMiddleware, blacklistMiddleware, apiRateLimitMiddleware('default'), cutoffMiddleware, validate(createOrderSchema), async (req: AuthRequest, res: Response) => {
+router.post('/', authMiddleware, blockVendorMiddleware, blacklistMiddleware, apiRateLimitMiddleware('default'), validate(createOrderSchema), cutoffMiddleware, async (req: AuthRequest, res: Response) => {
     const context = getRequestContext(req);
 
     try {
@@ -65,8 +66,19 @@ router.post('/', authMiddleware, blockVendorMiddleware, blacklistMiddleware, api
         const settings = await getCachedSettings();
         const cutoffMode = settings?.cutoffMode || 'per-shift';
         const maxOrderDaysAhead = settings?.maxOrderDaysAhead || 7;
-        const cutoffDays = settings?.cutoffDays || 0;
-        const cutoffHours = settings?.cutoffHours || 6;
+
+        if (cutoffMode !== 'weekly') {
+            const maxDate = new Date(today);
+            maxDate.setDate(maxDate.getDate() + maxOrderDaysAhead);
+            if (orderDate > maxDate) {
+                return res.status(400).json({ error: `Maksimal pemesanan ${maxOrderDaysAhead} hari ke depan` });
+            }
+        }
+
+        const allowedShiftIds = await getAllowedShiftIdsForUser(userId);
+        if (allowedShiftIds && !allowedShiftIds.has(shiftId)) {
+            return res.status(403).json({ error: 'Shift ini tidak tersedia untuk departemen Anda' });
+        }
 
         // Check if user already has an order for this date
         // Use +/- 24h window + toOrderDateKey matching to be completely immune to timezone shifts
@@ -167,6 +179,9 @@ router.post('/', authMiddleware, blockVendorMiddleware, blacklistMiddleware, api
             }
             if (e?.name === 'DuplicateOrderError') {
                 return res.status(400).json({ error: ErrorMessages.ORDER_ALREADY_EXISTS });
+            }
+            if (e?.name === 'CanteenShiftError') {
+                return res.status(400).json({ error: e.message });
             }
             throw e;
         }

@@ -3,7 +3,6 @@
  * - PATCH /:id - Update shift and/or canteen of an ORDERED order before cutoff
  */
 
-import { Prisma } from '@prisma/client';
 import {
     Router,
     Response,
@@ -17,10 +16,12 @@ import {
     isDateOrderableWeekly,
     isPastCutoffForDate,
     getCachedSettings,
+    getAllowedShiftIdsForUser,
     getRequestContext,
     ErrorMessages,
 } from './shared';
 import { createAuditLog } from '../../services/audit.service';
+import { runSerializable } from '../../services/order.service';
 import { toOrderDateKey } from '../../utils/orderDate';
 import { parseDateToCateringTime } from '../../services/time.service';
 import { attachMenusToOrders } from '../../utils/weeklyMenu';
@@ -62,16 +63,13 @@ router.patch('/:id', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
             return res.json({ message: 'Tidak ada perubahan', order: orderWithMenu });
         }
 
-        const [targetShift, ownerUser, settings] = await Promise.all([
+        const [targetShift, ownerUser, allowedShiftIds, settings] = await Promise.all([
             prisma.shift.findUnique({ where: { id: targetShiftId } }),
             prisma.user.findUnique({
                 where: { id: order.userId },
-                include: {
-                    departmentRef: {
-                        include: { allowedShifts: { select: { shiftId: true } } },
-                    },
-                },
+                select: { id: true, preferredCanteenId: true },
             }),
+            getAllowedShiftIdsForUser(order.userId),
             getCachedSettings(),
         ]);
 
@@ -80,11 +78,7 @@ router.patch('/:id', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
         }
 
         // Verify shift is allowed for user's department (if department restricts shifts)
-        if (
-            ownerUser?.departmentRef?.allowedShifts &&
-            ownerUser.departmentRef.allowedShifts.length > 0 &&
-            !ownerUser.departmentRef.allowedShifts.some((as) => as.shiftId === targetShiftId)
-        ) {
+        if (allowedShiftIds && !allowedShiftIds.has(targetShiftId)) {
             return res.status(403).json({ error: 'Shift ini tidak tersedia untuk departemen Anda' });
         }
 
@@ -95,14 +89,14 @@ router.patch('/:id', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
 
         // Check cutoff for both current shift and new shift
         const cutoffMode = settings?.cutoffMode || 'per-shift';
-        const cutoffDays = settings?.cutoffDays || 0;
-        const cutoffHours = settings?.cutoffHours || 6;
+        const cutoffDays = settings?.cutoffDays ?? 0;
+        const cutoffHours = settings?.cutoffHours ?? 6;
 
         if (cutoffMode === 'weekly') {
             const weeklyCheck = isDateOrderableWeekly(order.orderDate, {
-                weeklyCutoffDay: settings?.weeklyCutoffDay || 5,
-                weeklyCutoffHour: settings?.weeklyCutoffHour || 17,
-                weeklyCutoffMinute: settings?.weeklyCutoffMinute || 0,
+                weeklyCutoffDay: settings?.weeklyCutoffDay ?? 5,
+                weeklyCutoffHour: settings?.weeklyCutoffHour ?? 17,
+                weeklyCutoffMinute: settings?.weeklyCutoffMinute ?? 0,
                 orderableDays: settings?.orderableDays || '1,2,3,4,5,6',
                 maxWeeksAhead: settings?.maxWeeksAhead || 1,
             });
@@ -141,6 +135,12 @@ router.patch('/:id', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
             if (now.getTime() >= oldStart.getTime()) {
                 return res.status(400).json({ error: `Shift ${order.shift.name} sudah berjalan` });
             }
+            const [newH, newM] = targetShift.startTime.split(':').map(Number);
+            const newStart = new Date(now);
+            newStart.setHours(newH, newM, 0, 0);
+            if (now.getTime() >= newStart.getTime()) {
+                return res.status(400).json({ error: `Shift ${targetShift.name} sudah berjalan` });
+            }
         }
 
         // Check holiday for target shift
@@ -159,66 +159,63 @@ router.patch('/:id', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
             return res.status(400).json({ error: `Tidak dapat pindah ke shift ini karena libur: ${holiday.name}` });
         }
 
-        // Validate canteen availability & capacity in a SERIALIZABLE transaction
-        const updatedOrder = await prisma.$transaction(
-            async (tx) => {
-                if (targetCanteenId) {
-                    const canteen = await tx.canteen.findUnique({
-                        where: { id: targetCanteenId },
-                        include: { canteenShifts: { where: { isActive: true } } },
+        // Validate canteen availability & capacity in a SERIALIZABLE transaction with P2034 retry
+        const updatedOrder = await runSerializable(async (tx) => {
+            if (targetCanteenId) {
+                const canteen = await tx.canteen.findUnique({
+                    where: { id: targetCanteenId },
+                    include: { canteenShifts: { where: { isActive: true } } },
+                });
+                if (!canteen || !canteen.isActive) {
+                    throw Object.assign(new Error('Kantin yang dipilih tidak tersedia'), { statusCode: 400 });
+                }
+                if (
+                    canteen.canteenShifts.length > 0 &&
+                    !canteen.canteenShifts.some((cs) => cs.shiftId === targetShiftId)
+                ) {
+                    throw Object.assign(new Error(`Kantin ${canteen.name} tidak melayani shift ${targetShift.name}`), { statusCode: 400 });
+                }
+
+                const shiftCfg = canteen.canteenShifts.find((cs) => cs.shiftId === targetShiftId);
+                const cap = shiftCfg?.capacity ?? canteen.capacity;
+                if (cap && cap > 0) {
+                    const nextDay = new Date(orderDateObj);
+                    nextDay.setDate(nextDay.getDate() + 1);
+                    const currentCount = await tx.order.count({
+                        where: {
+                            id: { not: order.id },
+                            canteenId: targetCanteenId,
+                            shiftId: targetShiftId,
+                            orderDate: { gte: orderDateObj, lt: nextDay },
+                            status: { not: 'CANCELLED' },
+                        },
                     });
-                    if (!canteen || !canteen.isActive) {
-                        throw Object.assign(new Error('Kantin yang dipilih tidak tersedia'), { statusCode: 400 });
-                    }
-                    if (
-                        canteen.canteenShifts.length > 0 &&
-                        !canteen.canteenShifts.some((cs) => cs.shiftId === targetShiftId)
-                    ) {
-                        throw Object.assign(new Error(`Kantin ${canteen.name} tidak melayani shift ${targetShift.name}`), { statusCode: 400 });
-                    }
-
-                    const shiftCfg = canteen.canteenShifts.find((cs) => cs.shiftId === targetShiftId);
-                    const cap = shiftCfg?.capacity ?? canteen.capacity;
-                    if (cap && cap > 0) {
-                        const nextDay = new Date(orderDateObj);
-                        nextDay.setDate(nextDay.getDate() + 1);
-                        const currentCount = await tx.order.count({
-                            where: {
-                                id: { not: order.id },
-                                canteenId: targetCanteenId,
-                                shiftId: targetShiftId,
-                                orderDate: { gte: orderDateObj, lt: nextDay },
-                                status: { not: 'CANCELLED' },
-                            },
-                        });
-                        if (currentCount >= cap) {
-                            throw Object.assign(new Error(`Kuota kantin ${canteen.name} untuk shift ${targetShift.name} sudah penuh`), { statusCode: 409 });
-                        }
+                    if (currentCount >= cap) {
+                        throw Object.assign(new Error(`Kuota kantin ${canteen.name} untuk shift ${targetShift.name} sudah penuh`), { statusCode: 409 });
                     }
                 }
+            }
 
-                const resUpdate = await tx.order.updateMany({
-                    where: { id: order.id, status: 'ORDERED' },
-                    data: {
-                        shiftId: targetShiftId,
-                        canteenId: targetCanteenId,
-                        mealPrice: targetShift.mealPrice,
-                    },
-                });
-                if (resUpdate.count === 0) {
-                    throw Object.assign(new Error('Pesanan sudah diproses dan tidak dapat diubah'), { statusCode: 409 });
-                }
+            const resUpdate = await tx.order.updateMany({
+                where: { id: order.id, status: 'ORDERED' },
+                data: {
+                    shiftId: targetShiftId,
+                    canteenId: targetCanteenId,
+                    mealPrice: targetShift.mealPrice,
+                },
+            });
+            if (resUpdate.count === 0) {
+                throw Object.assign(new Error('Pesanan sudah diproses dan tidak dapat diubah'), { statusCode: 409 });
+            }
 
-                return tx.order.findUniqueOrThrow({
-                    where: { id: order.id },
-                    include: {
-                        shift: true,
-                        canteen: { select: { id: true, name: true, location: true } },
-                    },
-                });
-            },
-            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
-        );
+            return tx.order.findUniqueOrThrow({
+                where: { id: order.id },
+                include: {
+                    shift: true,
+                    canteen: { select: { id: true, name: true, location: true } },
+                },
+            });
+        });
 
         await createAuditLog(
             req.user || null,

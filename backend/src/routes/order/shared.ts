@@ -42,6 +42,47 @@ export const upload = multer({
 // Evidence is separate from the public /uploads static tree.
 export const checkinUploadDir = process.env.CHECKIN_PHOTO_DIR || path.join(__dirname, '../../../private-checkin-photos');
 
+/**
+ * Returns the set of allowed active shift IDs for a user's department,
+ * or null if the user's department does not restrict shifts.
+ */
+export async function getAllowedShiftIdsForUser(userId: string): Promise<Set<string> | null> {
+    const user = await prisma.user.findUnique({
+        where: { id: userId },
+        include: {
+            departmentRef: {
+                include: { allowedShifts: { include: { shift: { select: { id: true, isActive: true } } } } },
+            },
+        },
+    });
+    if (!user) return null;
+
+    let department = user.departmentRef;
+    if (!department && user.department && user.division && user.company) {
+        department = await prisma.department.findFirst({
+            where: {
+                name: { equals: user.department, mode: 'insensitive' },
+                division: {
+                    name: { equals: user.division, mode: 'insensitive' },
+                    company: { name: { equals: user.company, mode: 'insensitive' } },
+                },
+            },
+            include: {
+                allowedShifts: { include: { shift: { select: { id: true, isActive: true } } } },
+            },
+        });
+    }
+
+    if (!department?.allowedShifts || department.allowedShifts.length === 0) {
+        return null;
+    }
+    return new Set(
+        department.allowedShifts
+            .filter((as) => as.shift.isActive)
+            .map((as) => as.shift.id)
+    );
+}
+
 // Re-export all dependencies for convenience
 export {
     Router,

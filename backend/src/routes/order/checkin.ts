@@ -30,6 +30,8 @@ import {
 
 import { savePickupPhoto } from './checkin.photo';
 import { resolveCheckinIdentity } from './checkin.identity';
+import { calculateShiftEndDateTime } from '../../utils/shift-utils';
+import { toOrderDateKey } from '../../utils/orderDate';
 
 const router = Router();
 const pickupInclude = {
@@ -292,13 +294,13 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
 
         if (yesterdayOrder) {
             const isOvernight = isOvernightShift(yesterdayOrder.shift.startTime, yesterdayOrder.shift.endTime);
-            if (isOvernight && isOrderValidForCheckin(yesterdayOrder)) {
+            const yesterdayDay = new Date(yesterday);
+            const shiftEnd = calculateShiftEndDateTime(yesterdayDay, yesterdayOrder.shift);
+            // Prefer yesterday's overnight order if valid OR still inside its shift window
+            // (e.g. worker arrives 5 min before 02:00 break) so we show the right message.
+            if (isOvernight && (isOrderValidForCheckin(yesterdayOrder) || now <= shiftEnd)) {
                 order = yesterdayOrder;
             }
-        }
-
-        if (!order && todayOrder && isOrderValidForCheckin(todayOrder)) {
-            order = todayOrder;
         }
 
         if (!order && todayOrder) {
@@ -308,9 +310,7 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
         // Duplicate check-in detection
         if (!order) {
             // R3 (audit 2026-11-25): only today's pickup, or yesterday's
-            // overnight shift, counts as "already picked up". Yesterday's
-            // daytime meal used to be shown as a duplicate when the person
-            // simply had no order today.
+            // STILL-RUNNING overnight shift, counts as "already picked up".
             const pickedUpOrders = await prisma.order.findMany({
                 where: {
                     userId: user.id,
@@ -325,7 +325,11 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
                 orderBy: { checkInTime: 'desc' },
             });
             const pickedUpOrder = pickedUpOrders.find(o => o.orderDate >= today)
-                ?? pickedUpOrders.find(o => o.orderDate < today && isOvernightShift(o.shift.startTime, o.shift.endTime));
+                ?? pickedUpOrders.find(o => {
+                    if (o.orderDate >= today || !isOvernightShift(o.shift.startTime, o.shift.endTime)) return false;
+                    const oDay = new Date(`${toOrderDateKey(o.orderDate)}T00:00:00.000Z`);
+                    return now <= calculateShiftEndDateTime(oDay, o.shift);
+                });
 
             if (pickedUpOrder) {
                 return res.status(400).json({

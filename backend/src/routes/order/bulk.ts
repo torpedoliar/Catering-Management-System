@@ -26,6 +26,7 @@ import {
     BulkOrderSuccess,
     BulkOrderFailure,
     getCachedSettings,
+    getAllowedShiftIdsForUser,
 } from './shared';
 import { parseOrderDate, toOrderDateKey } from '../../utils/orderDate';
 import { createOrderWithCapacityCheck, runSerializable } from '../../services/order.service';
@@ -50,11 +51,14 @@ router.post('/bulk', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
         }
 
         // Get settings
-        const settings = await getCachedSettings();
+        const [settings, allowedShiftIds] = await Promise.all([
+            getCachedSettings(),
+            getAllowedShiftIdsForUser(userId),
+        ]);
         const cutoffMode = settings?.cutoffMode || 'per-shift';
         const maxOrderDaysAhead = settings?.maxOrderDaysAhead || 7;
-        const cutoffDays = settings?.cutoffDays || 0;
-        const cutoffHours = settings?.cutoffHours || 6;
+        const cutoffDays = settings?.cutoffDays ?? 0;
+        const cutoffHours = settings?.cutoffHours ?? 6;
         const today = getToday();
         const now = getNow();
 
@@ -154,9 +158,9 @@ router.post('/bulk', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
             // Validate based on cutoff mode
             if (cutoffMode === 'weekly') {
                 const weeklyCheck = isDateOrderableWeekly(orderDate, {
-                    weeklyCutoffDay: settings?.weeklyCutoffDay || 5,
-                    weeklyCutoffHour: settings?.weeklyCutoffHour || 17,
-                    weeklyCutoffMinute: settings?.weeklyCutoffMinute || 0,
+                    weeklyCutoffDay: settings?.weeklyCutoffDay ?? 5,
+                    weeklyCutoffHour: settings?.weeklyCutoffHour ?? 17,
+                    weeklyCutoffMinute: settings?.weeklyCutoffMinute ?? 0,
                     orderableDays: settings?.orderableDays || '1,2,3,4,5,6',
                     maxWeeksAhead: settings?.maxWeeksAhead || 1,
                 });
@@ -169,6 +173,11 @@ router.post('/bulk', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
                     failedOrders.push({ date: orderDateParam, shiftId, reason: `Maksimal pemesanan ${maxOrderDaysAhead} hari ke depan` });
                     continue;
                 }
+            }
+
+            if (allowedShiftIds && !allowedShiftIds.has(shiftId)) {
+                failedOrders.push({ date: orderDateParam, shiftId, reason: 'Shift ini tidak tersedia untuk departemen Anda' });
+                continue;
             }
 
             // Check existing order (using cached data)
@@ -200,20 +209,22 @@ router.post('/bulk', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
                 continue;
             }
 
-            // Check cutoff time
-            const [hours, minutes] = shift.startTime.split(':').map(Number);
-            const shiftStartDateTime = new Date(orderDate);
-            shiftStartDateTime.setHours(hours, minutes, 0, 0);
-            const cutoffMs = (cutoffDays * 24 * 60 * 60 * 1000) + (cutoffHours * 60 * 60 * 1000);
-            const cutoffDateTime = new Date(shiftStartDateTime.getTime() - cutoffMs);
+            // Check per-shift cutoff time (skipped in weekly mode — already validated above)
+            if (cutoffMode !== 'weekly') {
+                const [hours, minutes] = shift.startTime.split(':').map(Number);
+                const shiftStartDateTime = new Date(orderDate);
+                shiftStartDateTime.setHours(hours, minutes, 0, 0);
+                const cutoffMs = (cutoffDays * 24 * 60 * 60 * 1000) + (cutoffHours * 60 * 60 * 1000);
+                const cutoffDateTime = new Date(shiftStartDateTime.getTime() - cutoffMs);
 
-            if (now >= cutoffDateTime) {
-                failedOrders.push({
-                    date: orderDateParam,
-                    shiftId,
-                    reason: `Waktu pemesanan sudah lewat (cutoff: ${cutoffDateTime.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })})`
-                });
-                continue;
+                if (now >= cutoffDateTime) {
+                    failedOrders.push({
+                        date: orderDateParam,
+                        shiftId,
+                        reason: `Waktu pemesanan sudah lewat (cutoff: ${cutoffDateTime.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })})`
+                    });
+                    continue;
+                }
             }
 
             // C-R1: the pre-transaction capacity probe was a TOCTOU race; the
@@ -257,6 +268,10 @@ router.post('/bulk', authMiddleware, blockVendorMiddleware, blacklistMiddleware,
                     }
                     if (e?.name === 'DuplicateOrderError') {
                         failedOrders.push({ date: orderDateParam, shiftId, reason: 'Sudah ada pesanan untuk tanggal ini' });
+                        continue;
+                    }
+                    if (e?.name === 'CanteenShiftError') {
+                        failedOrders.push({ date: orderDateParam, shiftId, reason: e.message });
                         continue;
                     }
                     throw e;

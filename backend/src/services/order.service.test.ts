@@ -4,7 +4,7 @@ import { CapacityError, createOrderWithCapacityCheck } from './order.service';
 const mockTx = () => {
     const tx: any = {
         canteen: { findUnique: vi.fn() },
-        order: { count: vi.fn(), create: vi.fn() },
+        order: { count: vi.fn(), create: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
     };
     return tx;
 };
@@ -126,5 +126,47 @@ describe('createOrderWithCapacityCheck', () => {
 
         expect(result.id).toBe('order-new');
         expect(tx.order.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('throws CanteenShiftError when canteen does not serve the requested shift', async () => {
+        const tx = mockTx();
+        tx.canteen.findUnique.mockResolvedValue({
+            id: 'c1',
+            name: 'Kantin A',
+            isActive: true,
+            capacity: 100,
+            canteenShifts: [{ capacity: 10, shiftId: 'shift-other' }],
+        });
+
+        await expect(
+            createOrderWithCapacityCheck(tx, 'c1', 'shift-1', orderDate, orderData)
+        ).rejects.toMatchObject({ name: 'CanteenShiftError' });
+        expect(tx.order.create).not.toHaveBeenCalled();
+    });
+
+    it('treats explicit zero per-shift capacity as unlimited without falling back to daily capacity', async () => {
+        const tx = mockTx();
+        tx.canteen.findUnique.mockResolvedValue({
+            id: 'c1',
+            isActive: true,
+            capacity: 10,
+            canteenShifts: [{ capacity: 0, shiftId: 'shift-1' }],
+        });
+        tx.order.create.mockResolvedValue({ id: 'order-unlimited' });
+
+        const result = await createOrderWithCapacityCheck(tx, 'c1', 'shift-1', orderDate, orderData);
+
+        expect(result.id).toBe('order-unlimited');
+        expect(tx.order.count).not.toHaveBeenCalled();
+    });
+
+    it('throws DuplicateOrderError when an active order already exists for the same catering day', async () => {
+        const tx = mockTx();
+        tx.order.findMany.mockResolvedValue([{ orderDate: new Date('2026-06-15T00:00:00.000Z') }]);
+
+        await expect(
+            createOrderWithCapacityCheck(tx, null, 'shift-1', orderDate, orderData)
+        ).rejects.toMatchObject({ name: 'DuplicateOrderError' });
+        expect(tx.order.create).not.toHaveBeenCalled();
     });
 });

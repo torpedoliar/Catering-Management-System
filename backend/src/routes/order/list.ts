@@ -10,11 +10,14 @@ import {
     prisma,
     AuthRequest,
     authMiddleware,
+    getNow,
     getToday,
     ErrorMessages,
     OrderWhereFilter,
 } from './shared';
 import { attachMenusToOrders } from '../../utils/weeklyMenu';
+import { addDaysToKey, parseOrderDate, toOrderDateKey } from '../../utils/orderDate';
+import { calculateShiftEndDateTime, isOvernightShift } from '../../utils/shift-utils';
 
 const router = Router();
 
@@ -26,8 +29,15 @@ router.get('/my-orders', authMiddleware, async (req: AuthRequest, res: Response)
         const baseWhere: OrderWhereFilter = { userId: req.user?.id };
         if (startDate || endDate) {
             baseWhere.orderDate = {};
-            if (startDate) baseWhere.orderDate.gte = new Date(startDate as string);
-            if (endDate) baseWhere.orderDate.lte = new Date(endDate as string);
+            if (startDate) baseWhere.orderDate.gte = parseOrderDate(startDate as string) ?? new Date(startDate as string);
+            if (endDate) {
+                const parsedEnd = parseOrderDate(endDate as string);
+                if (parsedEnd) {
+                    baseWhere.orderDate.lt = parseOrderDate(addDaysToKey(endDate as string, 1)) ?? parsedEnd;
+                } else {
+                    baseWhere.orderDate.lte = new Date(endDate as string);
+                }
+            }
         }
 
         const where: OrderWhereFilter = { ...baseWhere };
@@ -110,7 +120,7 @@ router.get('/today', authMiddleware, async (req: AuthRequest, res: Response) => 
         const nextDay = new Date(queryDate);
         nextDay.setDate(nextDay.getDate() + 1);
 
-        const order = await prisma.order.findFirst({
+        let order = await prisma.order.findFirst({
             where: {
                 userId: req.user?.id,
                 orderDate: {
@@ -124,6 +134,35 @@ router.get('/today', authMiddleware, async (req: AuthRequest, res: Response) => 
                 canteen: { select: { id: true, name: true, location: true } },
             },
         });
+
+        // For today only: surface yesterday's overnight shift (e.g. 19:00-07:00)
+        // while it is still running after midnight so employees can view their QR.
+        const now = getNow();
+        const today = getToday();
+        if (toOrderDateKey(queryDate) === toOrderDateKey(today)) {
+            const yesterday = parseOrderDate(addDaysToKey(toOrderDateKey(today), -1));
+            if (yesterday) {
+                const yesterdayOrder = await prisma.order.findFirst({
+                    where: {
+                        userId: req.user?.id,
+                        orderDate: { gte: yesterday, lt: queryDate },
+                        status: { not: 'CANCELLED' },
+                    },
+                    include: {
+                        shift: true,
+                        canteen: { select: { id: true, name: true, location: true } },
+                    },
+                });
+                const isRunningOvernight =
+                    yesterdayOrder &&
+                    isOvernightShift(yesterdayOrder.shift.startTime, yesterdayOrder.shift.endTime) &&
+                    now <= calculateShiftEndDateTime(yesterday, yesterdayOrder.shift);
+
+                if (isRunningOvernight && (!order || (yesterdayOrder.status === 'ORDERED' && order.status === 'ORDERED'))) {
+                    order = yesterdayOrder;
+                }
+            }
+        }
 
         const orderWithMenu = order ? (await attachMenusToOrders([order]))[0] : null;
 

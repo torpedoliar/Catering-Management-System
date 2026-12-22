@@ -1,6 +1,7 @@
 import { Response, NextFunction } from 'express';
 import { AuthRequest } from './auth.middleware';
 import { isPastCutoff, isPastCutoffForDate, isDateOrderableWeekly, getTimezone } from '../services/time.service';
+import { parseOrderDate } from '../utils/orderDate';
 import { prisma } from '../lib/prisma';
 import { getCachedSettings } from '../services/cache.service';
 
@@ -27,8 +28,8 @@ export const cutoffMiddleware = async (req: AuthRequest, res: Response, next: Ne
         }
 
         const cutoffMode = settings?.cutoffMode || 'per-shift';
-        const cutoffDays = settings?.cutoffDays || 0;
-        const cutoffHours = settings?.cutoffHours || 6;
+        const cutoffDays = settings?.cutoffDays ?? 0;
+        const cutoffHours = settings?.cutoffHours ?? 6;
         const timezone = getTimezone();
 
         console.log(`[Cutoff] Mode: ${cutoffMode}, Shift: ${shift.name}, TZ: ${timezone}`);
@@ -39,11 +40,14 @@ export const cutoffMiddleware = async (req: AuthRequest, res: Response, next: Ne
                 return res.status(400).json({ error: 'Order date is required for weekly cutoff mode' });
             }
 
-            const parsedDate = new Date(orderDate);
+            const parsedDate = parseOrderDate(orderDate) ?? new Date(orderDate);
+            if (isNaN(parsedDate.getTime())) {
+                return res.status(400).json({ error: 'Invalid order date format' });
+            }
             const weeklyCheck = isDateOrderableWeekly(parsedDate, {
-                weeklyCutoffDay: settings?.weeklyCutoffDay || 5,
-                weeklyCutoffHour: settings?.weeklyCutoffHour || 17,
-                weeklyCutoffMinute: settings?.weeklyCutoffMinute || 0,
+                weeklyCutoffDay: settings?.weeklyCutoffDay ?? 5,
+                weeklyCutoffHour: settings?.weeklyCutoffHour ?? 17,
+                weeklyCutoffMinute: settings?.weeklyCutoffMinute ?? 0,
                 orderableDays: settings?.orderableDays || '1,2,3,4,5,6',
                 maxWeeksAhead: settings?.maxWeeksAhead || 1,
             });
@@ -62,8 +66,11 @@ export const cutoffMiddleware = async (req: AuthRequest, res: Response, next: Ne
         } else {
             // Per-shift mode: use existing logic
             if (orderDate) {
-                // For dated orders (like bulk), use isPastCutoffForDate
-                const parsedDate = new Date(orderDate);
+                // For dated orders (like bulk), use parseOrderDate to avoid offset shifts
+                const parsedDate = parseOrderDate(orderDate) ?? new Date(orderDate);
+                if (isNaN(parsedDate.getTime())) {
+                    return res.status(400).json({ error: 'Invalid order date format' });
+                }
                 const cutoffInfo = isPastCutoffForDate(parsedDate, shift.startTime, cutoffDays, cutoffHours);
 
                 console.log(`[Cutoff PerShift] Date: ${orderDate}, Shift: ${shift.name}, IsPast: ${cutoffInfo.isPast}`);

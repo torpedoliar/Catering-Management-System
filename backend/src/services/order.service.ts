@@ -33,6 +33,14 @@ export class DuplicateOrderError extends Error {
     }
 }
 
+/** Thrown when a canteen does not serve the requested shift. */
+export class CanteenShiftError extends Error {
+    constructor(message: string) {
+        super(message);
+        this.name = 'CanteenShiftError';
+    }
+}
+
 /**
  * Same matching as the route-level pre-check: a -24h/+48h window plus the
  * catering-day key, so orders stored before the Fake-UTC fixes still match.
@@ -115,21 +123,31 @@ export async function createOrderWithCapacityCheck(
 
     const canteen = await tx.canteen.findUnique({
         where: { id: canteenId },
-        include: { canteenShifts: { where: { shiftId } } },
+        include: { canteenShifts: { where: { isActive: true } } },
     });
 
     if (!canteen || !canteen.isActive) {
         throw new Error('Kantin tidak ditemukan atau tidak aktif');
     }
 
-    const canteenShift = canteen.canteenShifts[0];
+    if (
+        canteen.canteenShifts.length > 0 &&
+        !canteen.canteenShifts.some((cs) => cs.shiftId === shiftId)
+    ) {
+        throw new CanteenShiftError(`Kantin ${canteen.name} tidak melayani shift yang dipilih`);
+    }
+
+    const canteenShift = canteen.canteenShifts.find((cs) => cs.shiftId === shiftId);
     let limit = 0;
     let isShiftSpecific = false;
 
-    if (canteenShift && canteenShift.capacity) {
+    if (canteenShift && canteenShift.capacity !== null && canteenShift.capacity !== undefined) {
+        if (canteenShift.capacity <= 0) {
+            return await tx.order.create({ data: { ...orderData, orderDate } as any });
+        }
         limit = canteenShift.capacity;
         isShiftSpecific = true;
-    } else if (canteen.capacity) {
+    } else if (canteen.capacity && canteen.capacity > 0) {
         limit = canteen.capacity;
     } else {
         // No limit set — fall through to create

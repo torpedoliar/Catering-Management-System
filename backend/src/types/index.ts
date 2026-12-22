@@ -7,7 +7,7 @@ import { OrderStatus, Role, MessageType } from '@prisma/client';
 export interface OrderWhereFilter {
     userId?: string;
     status?: OrderStatus | { in: OrderStatus[] };
-    orderDate?: Date | { gte?: Date; lte?: Date };
+    orderDate?: Date | { gte?: Date; lte?: Date; lt?: Date };
     shiftId?: string;
     qrCode?: string;
 }

@@ -18,7 +18,9 @@ import {
 } from './shared';
 import { getCachedSettings } from '../../services/cache.service';
 import { parseDateToCateringTime } from '../../services/time.service';
-import { toOrderDateKey } from '../../utils/orderDate';
+import { addDaysToKey, parseOrderDate, toOrderDateKey } from '../../utils/orderDate';
+import { calculateShiftEndDateTime } from '../../utils/shift-utils';
+import { ensureActiveBlacklist } from '../../services/noshow.service';
 import { logOrder, logBlacklist, getRequestContext } from '../../services/audit.service';
 
 const router = Router();
@@ -34,8 +36,15 @@ router.get('/', authMiddleware, adminMiddleware, async (req: AuthRequest, res: R
         if (shiftId) where.shiftId = shiftId;
         if (startDate || endDate) {
             where.orderDate = {};
-            if (startDate) where.orderDate.gte = new Date(startDate as string);
-            if (endDate) where.orderDate.lte = new Date(endDate as string);
+            if (startDate) where.orderDate.gte = parseOrderDate(startDate as string) ?? new Date(startDate as string);
+            if (endDate) {
+                const parsedEnd = parseOrderDate(endDate as string);
+                if (parsedEnd) {
+                    where.orderDate.lt = parseDateToCateringTime(addDaysToKey(endDate as string, 1));
+                } else {
+                    where.orderDate.lte = new Date(endDate as string);
+                }
+            }
         }
         if (search) {
             where.user = {
@@ -94,32 +103,22 @@ router.post('/process-noshows', authMiddleware, adminMiddleware, async (req: Aut
         // midnights. order.orderDate from Prisma is real-UTC; to get a
         // Fake-UTC midnight for the calendar day, slice the ISO date and
         // re-parse via parseDateToCateringTime.
-        const yesterday = parseDateToCateringTime(
-            toOrderDateKey(new Date(today.getTime() - 24 * 60 * 60 * 1000))
-        );
+        const lookbackStart = parseDateToCateringTime(addDaysToKey(toOrderDateKey(today), -30));
 
         const pendingOrders = await prisma.order.findMany({
             where: {
-                orderDate: { gte: yesterday, lt: tomorrow },
+                orderDate: { gte: lookbackStart, lt: tomorrow },
                 status: 'ORDERED',
             },
             include: { user: true, shift: true },
         });
 
         const noShowOrders = pendingOrders.filter(order => {
-            // T-2: derive Fake-UTC midnight for the order's catering day.
+            // T-2: derive Fake-UTC midnight for the order's catering day and
+            // reuse calculateShiftEndDateTime so overnight & 24h (07:00-07:00)
+            // shifts are handled consistently with noshow.service.ts.
             const orderDate = parseDateToCateringTime(toOrderDateKey(order.orderDate));
-
-            const [endHours, endMinutes] = order.shift.endTime.split(':').map(Number);
-            const [startHours] = order.shift.startTime.split(':').map(Number);
-
-            const shiftEndTime = new Date(orderDate);
-            shiftEndTime.setHours(endHours, endMinutes, 0, 0);
-
-            if (endHours < startHours) {
-                shiftEndTime.setDate(shiftEndTime.getDate() + 1);
-            }
-
+            const shiftEndTime = calculateShiftEndDateTime(orderDate, order.shift);
             return now > shiftEndTime;
         });
 
@@ -182,22 +181,16 @@ router.post('/process-noshows', authMiddleware, adminMiddleware, async (req: Aut
 
             // Check blacklist threshold (only if autoBlacklistEnabled is true)
             if (autoBlacklistEnabled && updatedUser.noShowCount >= strikeThreshold) {
-                const existingBlacklist = await prisma.blacklist.findFirst({
-                    where: { userId, isActive: true },
-                });
+                const endDate = getNow();
+                endDate.setDate(endDate.getDate() + blacklistDuration);
 
-                if (!existingBlacklist) {
-                    const endDate = getNow();
-                    endDate.setDate(endDate.getDate() + blacklistDuration);
+                const blacklist = await ensureActiveBlacklist(
+                    userId,
+                    `Accumulated ${updatedUser.noShowCount} no-shows`,
+                    endDate
+                );
 
-                    const blacklist = await prisma.blacklist.create({
-                        data: {
-                            userId,
-                            reason: `Accumulated ${updatedUser.noShowCount} no-shows`,
-                            endDate,
-                        },
-                    });
-
+                if (blacklist) {
                     await logBlacklist('USER_BLACKLISTED', req.user || null, updatedUser, context, {
                         blacklist,
                         previousStrikes: updatedUser.noShowCount - userOrders.length,

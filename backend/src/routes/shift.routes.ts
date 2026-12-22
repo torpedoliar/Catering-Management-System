@@ -9,90 +9,80 @@ import { prisma } from '../lib/prisma';
 
 const router = Router();
 
-// Get all shifts (with caching)
+// Get all shifts (raw shifts cached; cutoff/canOrder always computed live)
 router.get('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
         const includeInactive = req.query.includeInactive === 'true';
         const cacheKey = includeInactive ? `${CACHE_KEYS.SHIFTS}:all` : CACHE_KEYS.SHIFTS;
 
-        // Try cache first (only for active shifts)
-        const result = await cacheService.getOrSet(
+        // Cache only static shift definitions — never cache time-dependent canOrder/cutoffTime
+        const rawShifts = await cacheService.getOrSet(
             cacheKey,
-            async () => {
-                const shifts = await prisma.shift.findMany({
+            async () =>
+                prisma.shift.findMany({
                     where: includeInactive ? {} : { isActive: true },
                     orderBy: { name: 'asc' },
                     include: { dayBreaks: true },
-                });
-
-                // Add cutoff validation info
-                const settings = await getCachedSettings();
-                const cutoffMode = settings?.cutoffMode || 'per-shift';
-                const cutoffDays = settings?.cutoffDays || 0;
-                const cutoffHours = settings?.cutoffHours || 6;
-                const now = getNow();
-                const timezone = getTimezone();
-
-                console.log(`[Shifts] Current time: ${now.toISOString()}, Timezone: ${timezone}, Mode: ${cutoffMode}`);
-
-                // Get orderable date range for weekly mode
-                let orderableDates: Date[] = [];
-                let weeklyCutoffTime: string | null = null;
-                if (cutoffMode === 'weekly') {
-                    const rangeResult = getOrderableDateRange({
-                        cutoffMode: 'weekly',
-                        cutoffDays,
-                        cutoffHours,
-                        maxOrderDaysAhead: settings?.maxOrderDaysAhead || 7,
-                        weeklyCutoffDay: settings?.weeklyCutoffDay ?? 5,
-                        weeklyCutoffHour: settings?.weeklyCutoffHour ?? 17,
-                        weeklyCutoffMinute: settings?.weeklyCutoffMinute ?? 0,
-                        orderableDays: settings?.orderableDays || '1,2,3,4,5,6',
-                        maxWeeksAhead: settings?.maxWeeksAhead || 1,
-                    });
-                    orderableDates = rangeResult.dates;
-                    weeklyCutoffTime = rangeResult.cutoffTime ? rangeResult.cutoffTime.toISOString() : null;
-                }
-
-                const shiftsWithCutoff = shifts.map((shift) => {
-                    if (cutoffMode === 'weekly') {
-                        // For weekly mode, canOrder is based on whether there are orderable dates
-                        return {
-                            ...shift,
-                            canOrder: shift.isActive && orderableDates.length > 0,
-                            cutoffTime: null,
-                            minutesUntilCutoff: null,
-                            cutoffMode: 'weekly',
-                        };
-                    } else {
-                        // Per-shift mode: use existing logic
-                        const cutoffInfo = isPastCutoff(shift.startTime, cutoffDays, cutoffHours);
-                        console.log(`[Shifts] ${shift.name}: Start=${shift.startTime}, Cutoff=${cutoffInfo.cutoffTime.toTimeString()}, IsPast=${cutoffInfo.isPast}`);
-                        return {
-                            ...shift,
-                            canOrder: shift.isActive && !cutoffInfo.isPast,
-                            cutoffTime: cutoffInfo.cutoffTime.toISOString(),
-                            minutesUntilCutoff: cutoffInfo.minutesUntilCutoff,
-                            cutoffMode: 'per-shift',
-                        };
-                    }
-                });
-
-                return {
-                    shifts: shiftsWithCutoff,
-                    cutoffMode,
-                    cutoffDays,
-                    cutoffHours,
-                    orderableDates: orderableDates.map(d => d.toISOString().split('T')[0]),
-                    serverTime: now.toISOString(),
-                    timezone,
-                    weeklyCutoffTime
-                };
-            },
+                }),
             { ttl: CACHE_TTL.SHIFTS }
         );
 
-        res.json(result);
+        const settings = await getCachedSettings();
+        const cutoffMode = settings?.cutoffMode || 'per-shift';
+        const cutoffDays = settings?.cutoffDays ?? 0;
+        const cutoffHours = settings?.cutoffHours ?? 6;
+        const now = getNow();
+        const timezone = getTimezone();
+
+        // Get orderable date range for weekly mode
+        let orderableDates: Date[] = [];
+        let weeklyCutoffTime: string | null = null;
+        if (cutoffMode === 'weekly') {
+            const rangeResult = getOrderableDateRange({
+                cutoffMode: 'weekly',
+                cutoffDays,
+                cutoffHours,
+                maxOrderDaysAhead: settings?.maxOrderDaysAhead || 7,
+                weeklyCutoffDay: settings?.weeklyCutoffDay ?? 5,
+                weeklyCutoffHour: settings?.weeklyCutoffHour ?? 17,
+                weeklyCutoffMinute: settings?.weeklyCutoffMinute ?? 0,
+                orderableDays: settings?.orderableDays || '1,2,3,4,5,6',
+                maxWeeksAhead: settings?.maxWeeksAhead || 1,
+            });
+            orderableDates = rangeResult.dates;
+            weeklyCutoffTime = rangeResult.cutoffTime ? rangeResult.cutoffTime.toISOString() : null;
+        }
+
+        const shiftsWithCutoff = rawShifts.map((shift) => {
+            if (cutoffMode === 'weekly') {
+                return {
+                    ...shift,
+                    canOrder: shift.isActive && orderableDates.length > 0,
+                    cutoffTime: null,
+                    minutesUntilCutoff: null,
+                    cutoffMode: 'weekly',
+                };
+            }
+            const cutoffInfo = isPastCutoff(shift.startTime, cutoffDays, cutoffHours);
+            return {
+                ...shift,
+                canOrder: shift.isActive && !cutoffInfo.isPast,
+                cutoffTime: cutoffInfo.cutoffTime.toISOString(),
+                minutesUntilCutoff: cutoffInfo.minutesUntilCutoff,
+                cutoffMode: 'per-shift',
+            };
+        });
+
+        res.json({
+            shifts: shiftsWithCutoff,
+            cutoffMode,
+            cutoffDays,
+            cutoffHours,
+            orderableDates: orderableDates.map(d => d.toISOString().split('T')[0]),
+            serverTime: now.toISOString(),
+            timezone,
+            weeklyCutoffTime
+        });
     } catch (error) {
         console.error('Get shifts error:', error);
         res.status(500).json({ error: ErrorMessages.SERVER_ERROR });
@@ -123,8 +113,8 @@ router.get('/for-user', authMiddleware, async (req: AuthRequest, res: Response) 
         // Get settings for cutoff calculation
         const settings = await getCachedSettings();
         const cutoffMode = settings?.cutoffMode || 'per-shift';
-        const cutoffDays = settings?.cutoffDays || 0;
-        const cutoffHours = settings?.cutoffHours || 6;
+        const cutoffDays = settings?.cutoffDays ?? 0;
+        const cutoffHours = settings?.cutoffHours ?? 6;
         const now = getNow();
         const timezone = getTimezone();
 
@@ -225,11 +215,27 @@ router.get('/for-user', authMiddleware, async (req: AuthRequest, res: Response) 
             }
         });
 
+        const targetDateKey = targetDate.toISOString().split('T')[0];
+        const isWeeklyOrderable = cutoffMode !== 'weekly' || orderableDates.includes(targetDateKey);
+
         const shiftsWithCutoff = shifts.map((shift) => {
             // Check if this shift has a holiday
             const shiftHoliday = holidays.find(h => h.shiftId === shift.id);
             const fulldayHoliday = holidays.find(h => h.shiftId === null);
             const holiday = shiftHoliday || fulldayHoliday;
+
+            if (cutoffMode === 'weekly') {
+                return {
+                    ...shift,
+                    canOrder: holiday ? false : isWeeklyOrderable,
+                    cutoffTime: weeklyCutoffTime,
+                    minutesUntilCutoff: null,
+                    holiday: holiday ? {
+                        name: holiday.name,
+                        isFullday: !holiday.shiftId
+                    } : null
+                };
+            }
 
             // Calculate cutoff time for the target date (days + hours)
             const [hours, minutes] = shift.startTime.split(':').map(Number);
@@ -280,8 +286,8 @@ router.get('/for-user-range', authMiddleware, async (req: AuthRequest, res: Resp
         ]);
 
         const cutoffMode = settings?.cutoffMode || 'per-shift';
-        const cutoffDays = settings?.cutoffDays || 0;
-        const cutoffHours = settings?.cutoffHours || 6;
+        const cutoffDays = settings?.cutoffDays ?? 0;
+        const cutoffHours = settings?.cutoffHours ?? 6;
         const maxOrderDaysAhead = settings?.maxOrderDaysAhead ?? 7;
         const now = getNow();
         const timezone = getTimezone();
@@ -388,13 +394,27 @@ router.get('/for-user-range', authMiddleware, async (req: AuthRequest, res: Resp
         const cutoffMs = (cutoffDays * 24 * 60 * 60 * 1000) + (cutoffHours * 60 * 60 * 1000);
         const byDate: Record<string, Array<Record<string, unknown>>> = {};
 
+        const orderableSet = new Set(orderableDates);
         for (const { dateStr, dt } of parsedDates) {
             const dayHolidays = holidaysByDate.get(dateStr) || [];
             const fulldayHoliday = dayHolidays.find(h => h.shiftId === null);
+            const isWeeklyOrderable = cutoffMode !== 'weekly' || orderableSet.has(dateStr);
 
             byDate[dateStr] = shifts.map(shift => {
                 const shiftHoliday = dayHolidays.find(h => h.shiftId === shift.id);
                 const holiday = shiftHoliday || fulldayHoliday;
+
+                if (cutoffMode === 'weekly') {
+                    return {
+                        ...shift,
+                        canOrder: holiday ? false : isWeeklyOrderable,
+                        cutoffTime: weeklyCutoffTime,
+                        minutesUntilCutoff: null,
+                        holiday: holiday
+                            ? { name: holiday.name, isFullday: !holiday.shiftId }
+                            : null,
+                    };
+                }
 
                 const [hours, minutes] = shift.startTime.split(':').map(Number);
                 const shiftStartDateTime = new Date(dt);

@@ -50,17 +50,17 @@ router.post('/:id/cancel', authMiddleware, blockVendorMiddleware, blacklistMiddl
         // Check cutoff time
         const settings = await getCachedSettings();
         const cutoffMode = settings?.cutoffMode || 'per-shift';
-        const cutoffDays = settings?.cutoffDays || 0;
-        const cutoffHours = settings?.cutoffHours || 6;
+        const cutoffDays = settings?.cutoffDays ?? 0;
+        const cutoffHours = settings?.cutoffHours ?? 6;
 
         let canCancel = true;
         let cancelBlockReason = '';
 
         if (cutoffMode === 'weekly') {
             const weeklyCheck = isDateOrderableWeekly(order.orderDate, {
-                weeklyCutoffDay: settings?.weeklyCutoffDay || 5,
-                weeklyCutoffHour: settings?.weeklyCutoffHour || 17,
-                weeklyCutoffMinute: settings?.weeklyCutoffMinute || 0,
+                weeklyCutoffDay: settings?.weeklyCutoffDay ?? 5,
+                weeklyCutoffHour: settings?.weeklyCutoffHour ?? 17,
+                weeklyCutoffMinute: settings?.weeklyCutoffMinute ?? 0,
                 orderableDays: settings?.orderableDays || '1,2,3,4,5,6',
                 maxWeeksAhead: settings?.maxWeeksAhead || 1,
             });

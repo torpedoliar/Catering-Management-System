@@ -1,10 +1,13 @@
 import { AuditAction } from '@prisma/client';
 import { sseManager } from '../controllers/sse.controller';
-import { getNow, getToday, getTomorrow } from './time.service';
+import { getNow, getToday, getTomorrow, parseDateToCateringTime } from './time.service';
 import { createAuditLog } from './audit.service';
 import { prisma } from '../lib/prisma';
-import { isOvernightShift, hasDaytimeShiftEndedToday, isTimeAfter } from '../utils/shift-utils';
+import { calculateShiftEndDateTime } from '../utils/shift-utils';
+import { addDaysToKey, toOrderDateKey } from '../utils/orderDate';
 import { NotificationService } from './notification.service';
+import { cacheService } from './cache.service';
+import { runSerializable } from './order.service';
 
 interface NoShowResult {
     processedOrders: number;
@@ -12,15 +15,43 @@ interface NoShowResult {
     affectedUsers: string[];
 }
 
-/**
- * Get the current time in HH:mm format
- */
-function getCurrentTime(): string {
-    const now = getNow();
-    return `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`;
-}
+let isProcessingNoShows = false;
 
-// Note: isTimeAfter, isOvernightShift, and hasDaytimeShiftEndedToday are imported from shift-utils.ts
+/**
+ * Create an active blacklist entry atomically if none currently applies,
+ * preventing duplicate rows when cron and admin process-noshows race.
+ */
+export async function ensureActiveBlacklist(
+    userId: string,
+    reason: string,
+    endDate: Date
+) {
+    const now = getNow();
+    const created = await runSerializable(async (tx) => {
+        const existing = await tx.blacklist.findFirst({
+            where: {
+                userId,
+                isActive: true,
+                OR: [
+                    { endDate: null },
+                    { endDate: { gt: now } },
+                ],
+            },
+        });
+        if (existing) return null;
+        return tx.blacklist.create({
+            data: { userId, reason, endDate },
+            include: {
+                user: { select: { name: true, externalId: true } },
+            },
+        });
+    });
+
+    if (created) {
+        await cacheService.delete(`blacklist:active:${userId}`);
+    }
+    return created;
+}
 
 /**
  * Process all no-show orders for shifts that have ended
@@ -33,77 +64,42 @@ export async function processNoShows(): Promise<NoShowResult> {
         affectedUsers: [],
     };
 
+    if (isProcessingNoShows) {
+        console.log('[NoShow Service] Previous run still active, skipping');
+        return result;
+    }
+    isProcessingNoShows = true;
+
     try {
-        // Get today's date range
+        const now = getNow();
         const today = getToday();
         const tomorrow = getTomorrow();
+        const lookbackStart = parseDateToCateringTime(addDaysToKey(toOrderDateKey(today), -30));
 
-        // Also get yesterday for overnight shifts that ended today
-        const yesterday = new Date(today);
-        yesterday.setDate(yesterday.getDate() - 1);
-        yesterday.setHours(0, 0, 0, 0);
+        console.log(`[NoShow Service] Processing no-shows at ${now.toISOString()}`);
 
-        // Get current time
-        const currentTime = getCurrentTime();
-        console.log(`[NoShow Service] Processing no-shows at ${currentTime}`);
-
-        // Find all shifts that have ended today
-        const allShifts = await prisma.shift.findMany({
-            where: {
-                isActive: true,
-            },
-        });
-
-        // Filter to only daytime shifts that have ended today
-        const daytimeShiftsEnded = allShifts.filter(shift => hasDaytimeShiftEndedToday(shift, currentTime));
-
-        // Filter overnight shifts that ended today (orders from yesterday)
-        const overnightShiftsThatEndedToday = allShifts.filter(shift => {
-            const isOvernight = isOvernightShift(shift.startTime, shift.endTime);
-            if (!isOvernight) return false;
-            // Check if current time is after the end time (the shift ended today)
-            return isTimeAfter(currentTime, shift.endTime);
-        });
-
-        console.log(`[NoShow Service] Found ${daytimeShiftsEnded.length} daytime shifts ended, ${overnightShiftsThatEndedToday.length} overnight shifts ended`);
-
-        // Find all ORDERED orders for today's ended daytime shifts
-        const pendingDaytimeOrders = daytimeShiftsEnded.length > 0 ? await prisma.order.findMany({
+        // Query all active ORDERED orders in the lookback window (catches daytime
+        // shifts ending 23:05-23:59, overnight/24h shifts, and downtime backlogs).
+        const candidateOrders = await prisma.order.findMany({
             where: {
                 orderDate: {
-                    gte: today,
+                    gte: lookbackStart,
                     lt: tomorrow,
                 },
                 status: 'ORDERED',
-                shiftId: {
-                    in: daytimeShiftsEnded.map(s => s.id),
-                },
+                shift: { isActive: true },
             },
             include: {
                 user: true,
                 shift: true,
             },
-        }) : [];
+        });
 
-        // Find all ORDERED orders for yesterday's overnight shifts (that ended today)
-        const pendingOvernightOrders = overnightShiftsThatEndedToday.length > 0 ? await prisma.order.findMany({
-            where: {
-                orderDate: {
-                    gte: yesterday,
-                    lt: today,
-                },
-                status: 'ORDERED',
-                shiftId: {
-                    in: overnightShiftsThatEndedToday.map(s => s.id),
-                },
-            },
-            include: {
-                user: true,
-                shift: true,
-            },
-        }) : [];
-
-        const pendingOrders = [...pendingDaytimeOrders, ...pendingOvernightOrders];
+        const pendingOrders = candidateOrders.filter((order) => {
+            const orderDay = parseDateToCateringTime(toOrderDateKey(order.orderDate));
+            const shiftEnd = calculateShiftEndDateTime(orderDay, order.shift);
+            return now > shiftEnd;
+        });
 
         if (pendingOrders.length === 0) {
             console.log('[NoShow Service] No pending orders to process');
@@ -185,35 +181,16 @@ export async function processNoShows(): Promise<NoShowResult> {
 
                 // Check if user should be blacklisted
                 if (updatedUser.noShowCount >= blacklistStrikes && !usersBlacklistedThisBatch.has(updatedUser.id)) {
+                    const endDate = getNow();
+                    endDate.setDate(endDate.getDate() + blacklistDuration);
 
-                    // Check if already blacklisted in database
-                    const existingBlacklist = await prisma.blacklist.findFirst({
-                        where: {
-                            userId: updatedUser.id,
-                            isActive: true,
-                            OR: [
-                                { endDate: null },
-                                { endDate: { gt: getNow() } },
-                            ],
-                        },
-                    });
+                    const blacklist = await ensureActiveBlacklist(
+                        updatedUser.id,
+                        `Automatic blacklist: ${updatedUser.noShowCount} no-shows (threshold: ${blacklistStrikes})`,
+                        endDate
+                    );
 
-                    if (!existingBlacklist) {
-                        // Create blacklist entry
-                        const endDate = getNow();
-                        endDate.setDate(endDate.getDate() + blacklistDuration);
-
-                        const blacklist = await prisma.blacklist.create({
-                            data: {
-                                userId: updatedUser.id,
-                                reason: `Automatic blacklist: ${updatedUser.noShowCount} no-shows (threshold: ${blacklistStrikes})`,
-                                endDate,
-                            },
-                            include: {
-                                user: { select: { name: true, externalId: true } },
-                            },
-                        });
-
+                    if (blacklist) {
                         // Track this user to prevent duplicate blacklists in this batch
                         usersBlacklistedThisBatch.add(updatedUser.id);
 
@@ -305,6 +282,8 @@ export async function processNoShows(): Promise<NoShowResult> {
     } catch (error) {
         console.error('[NoShow Service] Error processing no-shows:', error);
         throw error;
+    } finally {
+        isProcessingNoShows = false;
     }
 }
 
@@ -365,19 +344,28 @@ export async function cancelOrdersForBlacklistedUser(
     };
 
     try {
+        const now = getNow();
         const today = getToday();
+        const yesterday = parseDateToCateringTime(addDaysToKey(toOrderDateKey(today), -1));
 
-        // Find all pending orders (ORDERED status) for this user from today onwards
-        const pendingOrders = await prisma.order.findMany({
+        // Include yesterday so an overnight shift still in progress (e.g. 19:00-07:00
+        // at 01:00 AM) is cancelled alongside future orders.
+        const candidateOrders = await prisma.order.findMany({
             where: {
                 userId,
                 status: 'ORDERED',
-                orderDate: { gte: today },
+                orderDate: { gte: yesterday },
             },
             include: {
                 shift: true,
                 user: { select: { name: true, externalId: true } },
             },
+        });
+
+        const pendingOrders = candidateOrders.filter((order) => {
+            const orderDay = parseDateToCateringTime(toOrderDateKey(order.orderDate));
+            if (orderDay.getTime() >= today.getTime()) return true;
+            return calculateShiftEndDateTime(orderDay, order.shift) > now;
         });
 
         if (pendingOrders.length === 0) {

@@ -15,6 +15,7 @@ import {
     resolveBreakTimeForDay,
     calculateBreakWindow,
     isOvernightShift,
+    parseShiftTime,
     ShiftWithBreakTime,
 } from '../utils/shift-utils';
 
@@ -105,7 +106,11 @@ export function getVendorShiftCellStatus(
     const shiftEnd = calculateShiftEndDateTime(dayStart, shift);
 
     const overnight = isOvernightShift(shift.startTime, shift.endTime);
-    const breakRefDate = overnight ? new Date(dayStart.getTime() + 86_400_000) : dayStart;
+    const breakStartsNextDay =
+        overnight &&
+        !!shift.breakStartTime &&
+        parseShiftTime(shift.breakStartTime).hours < parseShiftTime(shift.startTime).hours;
+    const breakRefDate = breakStartsNextDay ? new Date(dayStart.getTime() + 86_400_000) : dayStart;
     const resolvedBreak = resolveBreakTimeForDay(shift, breakRefDate);
     const breakWindow = calculateBreakWindow(
         dayStart,

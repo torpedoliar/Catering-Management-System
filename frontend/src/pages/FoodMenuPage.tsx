@@ -322,9 +322,11 @@ export default function FoodMenuPage() {
         (dateStr: string) => {
             if (!user?.isBlacklisted) return false;
             if (!user.blacklistEndDate) return true;
-            return dateStr <= formatOrderDate(user.blacklistEndDate);
+            const endKey = formatOrderDate(user.blacklistEndDate);
+            if (endKey > todayKey) return true;
+            return dateStr <= endKey;
         },
-        [user?.isBlacklisted, user?.blacklistEndDate]
+        [user?.isBlacklisted, user?.blacklistEndDate, todayKey]
     );
 
     const toggleDateSelection = useCallback((dateStr: string) => {
@@ -436,14 +438,44 @@ export default function FoodMenuPage() {
         }
     };
 
+    // Auto-switch canteen when switching shift if current canteen does not serve it (and isn't locked)
+    useEffect(() => {
+        if (authLoading || user?.preferredCanteenId || canteens.length === 0 || !selectedShift) return;
+        const current = canteens.find((c) => c.id === selectedCanteen);
+        const isCurrentInvalid =
+            !current ||
+            (current.canteenShifts &&
+                current.canteenShifts.length > 0 &&
+                !current.canteenShifts.some((cs) => cs.shift.id === selectedShift));
+        if (!isCurrentInvalid) return;
+        const firstValid = canteens.find(
+            (c) =>
+                !c.canteenShifts ||
+                c.canteenShifts.length === 0 ||
+                c.canteenShifts.some((cs) => cs.shift.id === selectedShift)
+        );
+        if (firstValid && firstValid.id !== selectedCanteen) {
+            setSelectedCanteen(firstValid.id);
+        }
+    }, [authLoading, canteens, selectedShift, selectedCanteen, user?.preferredCanteenId]);
+
     const openMenuModalForDate = (dateKey: string, preferredShiftIds?: string[]) => {
         const dayShifts = shiftsByDate[dateKey] || [];
-        if (preferredShiftIds && preferredShiftIds.length > 0 && selectedDates.length === 0) {
-            const matchingAvail = dayShifts.find(
-                (s) => s.canOrder && preferredShiftIds.includes(s.id)
-            );
-            if (matchingAvail) {
-                setSelectedShift(matchingAvail.id);
+        if (selectedDates.length === 0 && dayShifts.length > 0) {
+            const currentOpen = dayShifts.some((s) => s.id === selectedShift && s.canOrder);
+            if (!currentOpen) {
+                const matchingAvail =
+                    preferredShiftIds && preferredShiftIds.length > 0
+                        ? dayShifts.find((s) => s.canOrder && preferredShiftIds.includes(s.id))
+                        : undefined;
+                const fallbackAvail = dayShifts.find((s) => s.canOrder) || dayShifts[0];
+                const nextShift = matchingAvail || fallbackAvail;
+                if (nextShift) setSelectedShift(nextShift.id);
+            } else if (preferredShiftIds && preferredShiftIds.length > 0) {
+                const matchingAvail = dayShifts.find(
+                    (s) => s.canOrder && preferredShiftIds.includes(s.id)
+                );
+                if (matchingAvail) setSelectedShift(matchingAvail.id);
             }
         } else if (!selectedShift && dayShifts.length > 0) {
             const firstAvail = dayShifts.find((s) => s.canOrder) || dayShifts[0];
@@ -484,13 +516,43 @@ export default function FoodMenuPage() {
         return filteredDailyMenus.filter((d) => formatOrderDate(d.date) === selectedDayFilter);
     }, [filteredDailyMenus, selectedDayFilter]);
 
+    const handleSelectShift = useCallback(
+        (shiftId: string) => {
+            setSelectedShift(shiftId);
+            if (selectedDates.length === 0) return;
+            const next = selectedDates.filter((dateStr) => {
+                const dayShifts = shiftsByDate[dateStr] || [];
+                const shiftInfo = dayShifts.find((s) => s.id === shiftId);
+                return !!shiftInfo?.canOrder;
+            });
+            const removedCount = selectedDates.length - next.length;
+            if (removedCount > 0) {
+                setSelectedDates(next);
+                let shiftName = 'shift terpilih';
+                for (const list of Object.values(shiftsByDate)) {
+                    const match = list.find((s) => s.id === shiftId);
+                    if (match) {
+                        shiftName = match.name;
+                        break;
+                    }
+                }
+                toast(`${removedCount} tanggal dihapus karena lewat batas waktu/libur untuk ${shiftName}`);
+            }
+        },
+        [selectedDates, shiftsByDate]
+    );
+
     const detailDays: MenuDetailDay[] = useMemo(() => {
         return filteredDailyMenus.map((day) => {
             const dateKey = formatOrderDate(day.date);
             const dayShifts = shiftsByDate[dateKey] || [];
             const hasOrder = orderedDates.has(dateKey);
-            const hasAvail = dayShifts.some((s) => s.canOrder);
-            const holidayName = dayShifts[0]?.holiday?.name || null;
+            const shiftInfo = selectedShift ? dayShifts.find((s) => s.id === selectedShift) : undefined;
+            const fulldayHoliday = dayShifts.find((s) => s.holiday?.isFullday)?.holiday;
+            const canOrderForShift = selectedShift
+                ? !!shiftInfo?.canOrder
+                : dayShifts.some((s) => s.canOrder);
+            const holidayName = shiftInfo?.holiday?.name || fulldayHoliday?.name || null;
             const { formatted, chipLabel } = formatShortDate(day.date);
 
             return {
@@ -500,13 +562,13 @@ export default function FoodMenuPage() {
                 chipLabel,
                 isToday: dateKey === todayKey,
                 hasOrder,
-                canOrder: hasAvail,
+                canOrder: canOrderForShift,
                 isBlocked: isDateBlacklistedFor(dateKey),
                 holidayName,
                 menus: day.menus,
             };
         });
-    }, [filteredDailyMenus, shiftsByDate, orderedDates, todayKey, isDateBlacklistedFor]);
+    }, [filteredDailyMenus, shiftsByDate, orderedDates, todayKey, isDateBlacklistedFor, selectedShift]);
 
     const totalMenusThisWeek = useMemo(
         () => filteredDailyMenus.reduce((sum, d) => sum + d.menus.length, 0),
@@ -934,7 +996,7 @@ export default function FoodMenuPage() {
                 allowShiftCanteenEdit={true}
                 shifts={activeDayShifts}
                 selectedShiftId={selectedShift}
-                onSelectShift={setSelectedShift}
+                onSelectShift={handleSelectShift}
                 canteens={canteenOptions}
                 selectedCanteenId={selectedCanteen}
                 onSelectCanteen={setSelectedCanteen}

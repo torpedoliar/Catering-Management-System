@@ -200,16 +200,16 @@ router.put('/', authMiddleware, adminMiddleware, async (req: AuthRequest, res: R
             create: {
                 id: 'default',
                 cutoffMode: cutoffMode || 'per-shift',
-                cutoffDays: cutoffDays || 0,
-                cutoffHours: cutoffHours || 6,
-                maxOrderDaysAhead: maxOrderDaysAhead || 7,
-                weeklyCutoffDay: weeklyCutoffDay || 5,
-                weeklyCutoffHour: weeklyCutoffHour || 17,
-                weeklyCutoffMinute: weeklyCutoffMinute || 0,
+                cutoffDays: cutoffDays ?? 0,
+                cutoffHours: cutoffHours ?? 6,
+                maxOrderDaysAhead: maxOrderDaysAhead ?? 7,
+                weeklyCutoffDay: weeklyCutoffDay ?? 5,
+                weeklyCutoffHour: weeklyCutoffHour ?? 17,
+                weeklyCutoffMinute: weeklyCutoffMinute ?? 0,
                 orderableDays: orderableDays || '1,2,3,4,5,6',
-                maxWeeksAhead: maxWeeksAhead || 1,
-                blacklistStrikes: blacklistStrikes || 3,
-                blacklistDuration: blacklistDuration || 7,
+                maxWeeksAhead: maxWeeksAhead ?? 1,
+                blacklistStrikes: blacklistStrikes ?? 3,
+                blacklistDuration: blacklistDuration ?? 7,
                 autoBlacklistEnabled: autoBlacklistEnabled ?? true,
                 checkinPhotoEnabled: checkinPhotoEnabled ?? false,
             },
@@ -234,8 +234,11 @@ router.put('/', authMiddleware, adminMiddleware, async (req: AuthRequest, res: R
         // Log audit
         await logSettings(req.user || null, maskSettingsSecrets(oldSettings), maskSettingsSecrets(settings), getRequestContext(req), { settingsType: 'System Settings' });
 
-        // Invalidate settings cache
-        await cacheService.delete(CACHE_KEYS.SETTINGS);
+        // Invalidate settings & shifts cache
+        await Promise.all([
+            cacheService.delete(CACHE_KEYS.SETTINGS),
+            cacheService.delete(`${CACHE_KEYS.SHIFTS}*`),
+        ]);
 
         // Broadcast settings update to all clients. K1: SSE reaches every
         // logged-in user, so only the non-admin view goes out; admin screens
