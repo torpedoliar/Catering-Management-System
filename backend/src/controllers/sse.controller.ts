@@ -172,12 +172,12 @@ class SSEManager {
         });
     }
 
-    addClient(id: string, tabId: string, response: Response, userId?: string, role?: string): void {
+    addClient(id: string, tabId: string, response: Response, userId?: string, role?: string): boolean {
         // FIX-H1: Connection cap
         if (this.clients.size >= this.MAX_CLIENTS) {
             response.status(429).json({ error: 'SSE connection limit reached' });
             response.end();
-            return;
+            return false;
         }
 
         // FIX-H1: Per-user cap
@@ -189,7 +189,7 @@ class SSEManager {
             if (userCount >= this.MAX_CLIENTS_PER_USER) {
                 response.status(429).json({ error: 'Too many tabs open' });
                 response.end();
-                return;
+                return false;
             }
         }
 
@@ -231,6 +231,7 @@ class SSEManager {
 
         // Broadcast client count update to all
         this.broadcastClientCount();
+        return true;
     }
 
     // Mark a client as alive (heartbeat written successfully).
@@ -379,9 +380,14 @@ class SSEManager {
     private writeScopedToLocalClients(event: string, full: any, redacted: any | null, ownerUserIds: string[]): void {
         const fullMessage = `event: ${event}\ndata: ${JSON.stringify(full)}\n\n`;
         const redactedMessage = redacted == null ? null : `event: ${event}\ndata: ${JSON.stringify(redacted)}\n\n`;
+        // For order:checkin, only the meal owner needs the full payload (for their
+        // own pickup toast). Sending `order` to ADMIN counters lets stale pre-75fcd28
+        // check-in tabs pop up another operator's scan.
+        const allowFullRoles = event !== 'order:checkin';
         this.clients.forEach((client) => {
-            const privileged = (client.role && SSEManager.FULL_DETAIL_ROLES.has(client.role))
-                || (client.userId && ownerUserIds.includes(client.userId));
+            const isOwner = Boolean(client.userId && ownerUserIds.includes(client.userId));
+            const privileged = isOwner
+                || (allowFullRoles && Boolean(client.role && SSEManager.FULL_DETAIL_ROLES.has(client.role)));
             const message = privileged ? fullMessage : redactedMessage;
             if (!message) return;
             try {

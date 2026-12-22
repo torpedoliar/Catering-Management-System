@@ -1,8 +1,26 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
+const BUILD_ID = process.env.BUILD_ID || new Date().toISOString()
+
+function emitBuildMeta(): Plugin {
+    return {
+        name: 'emit-build-meta',
+        generateBundle() {
+            this.emitFile({
+                type: 'asset',
+                fileName: 'build-meta.json',
+                source: JSON.stringify({ buildId: BUILD_ID }),
+            })
+        },
+    }
+}
+
 export default defineConfig({
-    plugins: [react()],
+    plugins: [react(), emitBuildMeta()],
+    define: {
+        __BUILD_ID__: JSON.stringify(BUILD_ID),
+    },
     server: {
         host: '0.0.0.0',
         port: 3011,

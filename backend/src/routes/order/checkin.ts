@@ -50,10 +50,15 @@ const candidateSelect = { id: true, externalId: true, name: true, department: tr
 const toCandidate = ({ id, ...user }: { id: string; externalId: string; name: string; department: string | null }) => ({ userId: id, ...user });
 
 // Counter PCs often share one login; the browser sends the operator name
-// typed on that PC so the audit log still shows who recorded the pickup.
+// typed on that PC so both order.checkedInBy and audit logs show who recorded the pickup.
 const operatorNameOf = (body: any): string | undefined => {
     const v = typeof body?.operatorName === 'string' ? body.operatorName.trim().slice(0, 40) : '';
     return v || undefined;
+};
+const recordedByOf = (body: any, accountName?: string | null): string => {
+    const op = operatorNameOf(body);
+    if (op) return accountName ? `${op} (${accountName})` : op;
+    return accountName || 'System';
 };
 
 router.get('/checkin/lookup', authMiddleware, canteenMiddleware, async (req, res) => {
@@ -150,8 +155,14 @@ router.post('/checkin/qr', authMiddleware, canteenMiddleware, upload.single('pho
             return res.status(400).json({ error: 'Order status invalid for check-in' });
         }
 
-        // Canteen check-in enforcement validation
-        if (settings?.enforceCanteenCheckin && operatorCanteenId) {
+        // Canteen check-in enforcement validation (never skip when operatorCanteenId is omitted)
+        if (settings?.enforceCanteenCheckin) {
+            if (!operatorCanteenId) {
+                return res.status(400).json({
+                    error: 'Pilih kantin terlebih dahulu',
+                    message: 'Pos kantin wajib dipilih sebelum melakukan check-in.',
+                });
+            }
             if (order.canteenId && order.canteenId !== operatorCanteenId) {
                 return res.status(403).json({
                     error: 'Lokasi kantin tidak sesuai',
@@ -176,6 +187,7 @@ router.post('/checkin/qr', authMiddleware, canteenMiddleware, upload.single('pho
 
         // [FIX 1] Single atomic write — updateMany ensures race condition safety
         const checkInTime = getNowUTC();
+        const recordedBy = recordedByOf(req.body, checkedInByUser?.name);
         const updateResult = await prisma.order.updateMany({
             where: {
                 id: order.id,
@@ -185,7 +197,7 @@ router.post('/checkin/qr', authMiddleware, canteenMiddleware, upload.single('pho
                 status: 'PICKED_UP',
                 checkInTime,
                 checkedInById: checkedInByUser?.id || null,
-                checkedInBy: checkedInByUser?.name || 'System',
+                checkedInBy: recordedBy,
                 ...(photo.reference && { checkinPhoto: photo.reference }),
             },
         });
@@ -226,7 +238,7 @@ router.post('/checkin/qr', authMiddleware, canteenMiddleware, upload.single('pho
             photoStatus: photo.status,
             order: updatedOrder,
             checkInTime: updatedOrder.checkInTime,
-            checkInBy: req.user?.externalId || 'Admin'
+            checkInBy: recordedBy
         });
     } catch (error) {
         console.error('Check-in error:', error);
@@ -355,8 +367,14 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
             }) : Promise.resolve(null),
         ]);
 
-        // Canteen check-in enforcement validation
-        if (settings?.enforceCanteenCheckin && operatorCanteenId) {
+        // Canteen check-in enforcement validation (never skip when operatorCanteenId is omitted)
+        if (settings?.enforceCanteenCheckin) {
+            if (!operatorCanteenId) {
+                return res.status(400).json({
+                    error: 'Pilih kantin terlebih dahulu',
+                    message: 'Pos kantin wajib dipilih sebelum melakukan check-in.',
+                });
+            }
             if (order.canteenId && order.canteenId !== operatorCanteenId) {
                 const orderCanteen = await prisma.canteen.findUnique({
                     where: { id: order.canteenId },
@@ -384,6 +402,7 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
 
         // [BUG FIX] Atomic updateMany to prevent race condition (double check-in)
         const checkInTime = getNowUTC();
+        const recordedBy = recordedByOf(req.body, checkedInByUser?.name);
         const updateResult = await prisma.order.updateMany({
             where: {
                 id: order.id,
@@ -393,7 +412,7 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
                 status: 'PICKED_UP',
                 checkInTime,
                 checkedInById: checkedInByUser?.id || null,
-                checkedInBy: checkedInByUser?.name || 'System',
+                checkedInBy: recordedBy,
                 ...(photo.reference && { checkinPhoto: photo.reference }),
             },
         });
@@ -434,7 +453,7 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
             photoStatus: photo.status,
             order: updatedOrder,
             checkInTime: updatedOrder.checkInTime,
-            checkInBy: checkedInByUser?.name || 'Admin',
+            checkInBy: recordedBy,
         });
     } catch (error) {
         console.error('Manual check-in error:', error);

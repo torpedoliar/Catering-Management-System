@@ -712,7 +712,7 @@ router.get('/stats/today', authMiddleware, canteenMiddleware, async (req: AuthRe
         // Check cache first for performance
         const cacheKey = fresh
             ? `${CACHE_KEYS.DASHBOARD_STATS(dateKey)}:fresh:${canteenIdFilter || 'all'}`
-            : CACHE_KEYS.DASHBOARD_STATS(dateKey);
+            : `${CACHE_KEYS.DASHBOARD_STATS(dateKey)}:${canteenIdFilter || 'all'}`;
         const cached = await cacheService.get<any>(cacheKey);
         if (cached) {
             return res.json(cached);

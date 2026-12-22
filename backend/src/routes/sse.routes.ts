@@ -79,8 +79,10 @@ router.get('/', (req: Request, res: Response) => {
     const role = decoded.role;
     const clientId = uuidv4();
 
-    // Add client to SSE manager with server-verified identity
-    sseManager.addClient(clientId, tabId, res, userId, role);
+    // Add client to SSE manager with server-verified identity (stop on 429 so no heartbeat leaks)
+    if (!sseManager.addClient(clientId, tabId, res, userId, role)) {
+        return;
+    }
 
     // Heartbeat every 15s. Must stay well under the client watchdog (45s) or
     // every browser tears down and reopens its stream and misses check-in

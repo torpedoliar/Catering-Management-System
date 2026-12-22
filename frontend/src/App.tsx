@@ -5,6 +5,7 @@ import { MotionConfig } from 'framer-motion';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { SSEProvider } from './contexts/SSEContext';
 import { AppToaster } from './components/ui/toastStyle';
+import { UpdatePrompt } from './components/UpdatePrompt';
 
 // Eager loaded pages (need to be available immediately)
 import LoginPage from './pages/LoginPage';
@@ -236,6 +237,7 @@ export default function App() {
                         <ToastLimit />
                         <AppToaster />
                         <AnnouncementPopup />
+                        <UpdatePrompt />
                     </SSEProvider>
                 </AuthProvider>
             </BrowserRouter>
