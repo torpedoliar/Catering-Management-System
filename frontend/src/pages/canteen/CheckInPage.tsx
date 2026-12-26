@@ -52,6 +52,7 @@ interface ScanResult {
     /** The code exactly as scanned/typed. */
     code: string;
     order?: CheckInOrder;
+    user?: CheckInOrder['user'];
     checkInBy?: string | null;
     checkInTime?: Date | string | null;
     note?: string;
@@ -128,15 +129,23 @@ function ResultPopup({ result, operator, onClose }: { result: ScanResult | null;
     const tone = TONE[result.tone];
     const { Icon } = tone;
     const order = result.order;
-    const photo = order?.user.photo;
+    const displayUser = order?.user || result.user;
+    const photo = displayUser?.photo;
     const isRepeat = result.title === 'SUDAH DIAMBIL';
 
-    const details: [string, string][] = order ? [
-        ['Shift', order.shift?.name || '—'],
-        ['Kantin', order.canteen?.name || '—'],
-        [isRepeat ? 'Diambil pukul' : 'Waktu', timeOf(result)],
-        [isRepeat ? 'Dicatat oleh' : 'Petugas', result.checkInBy || '—'],
-    ] : [];
+    const details: [string, string][] = order
+        ? (result.tone === 'success' || isRepeat
+            ? [
+                ['Shift', order.shift?.name || '—'],
+                ['Kantin', order.canteen?.name || '—'],
+                [isRepeat ? 'Diambil pukul' : 'Waktu', timeOf(result)],
+                [isRepeat ? 'Dicatat oleh' : 'Petugas', result.checkInBy || '—'],
+            ]
+            : [
+                ['Shift', order.shift?.name || '—'],
+                ['Kantin', order.canteen?.name || '—'],
+            ])
+        : [];
 
     return (
         <div
@@ -148,22 +157,22 @@ function ResultPopup({ result, operator, onClose }: { result: ScanResult | null;
                 key={result.id}
                 role={result.tone === 'success' ? 'status' : 'alert'}
                 aria-live="assertive"
-                className="flex max-h-[calc(100dvh-24px)] w-[min(94vw,900px)] flex-col overflow-hidden rounded-3xl bg-[#ffffff] shadow-2xl"
+                className="flex max-h-[calc(100vh-24px)] w-[min(94vw,900px)] flex-col overflow-hidden rounded-3xl bg-[#ffffff] shadow-2xl"
                 style={{ animation: 'ck-pop 140ms ease-out', outline: `6px solid ${tone.ring}` }}
             >
                 {/* Status band: colour + icon + word, so it reads from across the counter. */}
-                <div className="flex items-center gap-5 px-8 py-5" style={{ background: tone.band, color: '#ffffff' }}>
-                    <Icon className="h-[72px] w-[72px] flex-shrink-0" strokeWidth={2.5} />
+                <div className="flex flex-shrink-0 items-center gap-4 sm:gap-5 px-5 py-4 sm:px-8 sm:py-5" style={{ background: tone.band, color: '#ffffff' }}>
+                    <Icon className="h-12 w-12 sm:h-[72px] sm:w-[72px] flex-shrink-0" strokeWidth={2.5} />
                     <div className="min-w-0">
-                        <p className="text-[44px] font-black uppercase leading-none tracking-tight">{result.title}</p>
-                        {result.reason && <p className="mt-2 text-xl font-semibold leading-snug opacity-95">{result.reason}</p>}
+                        <p className="text-2xl sm:text-[44px] font-black uppercase leading-none tracking-tight">{result.title}</p>
+                        {result.reason && <p className="mt-1.5 sm:mt-2 text-base sm:text-xl font-semibold leading-snug opacity-95">{result.reason}</p>}
                     </div>
                 </div>
 
-                <div className="min-h-0 overflow-y-auto px-8 py-6">
-                    {order ? (
+                <div className="flex-auto min-h-0 overflow-y-auto px-5 py-5 sm:px-8 sm:py-6">
+                    {displayUser ? (
                         <div className="flex items-center gap-6">
-                            <div className="h-36 w-36 flex-shrink-0 overflow-hidden rounded-2xl bg-stone-100" style={{ boxShadow: `0 0 0 4px ${tone.soft}` }}>
+                            <div className="h-32 w-32 sm:h-36 sm:w-36 flex-shrink-0 overflow-hidden rounded-2xl bg-stone-100" style={{ boxShadow: `0 0 0 4px ${tone.soft}` }}>
                                 {photo ? (
                                     <img src={`${API_BASE}${photo}`} alt="" className="h-full w-full object-cover" />
                                 ) : (
@@ -171,9 +180,9 @@ function ResultPopup({ result, operator, onClose }: { result: ScanResult | null;
                                 )}
                             </div>
                             <div className="min-w-0">
-                                <p className="line-clamp-2 break-words text-[40px] font-black leading-[1.1] text-stone-900">{order.user.name}</p>
-                                <p className="mt-2 font-mono text-2xl font-semibold text-stone-600">{order.user.externalId}</p>
-                                {order.user.department && <p className="mt-1 truncate text-lg text-stone-500">{order.user.department}</p>}
+                                <p className="line-clamp-2 break-words text-3xl sm:text-[40px] font-black leading-[1.1] text-stone-900">{displayUser.name}</p>
+                                <p className="mt-2 font-mono text-xl sm:text-2xl font-semibold text-stone-600">{displayUser.externalId}</p>
+                                {displayUser.department && <p className="mt-1 truncate text-base sm:text-lg text-stone-500">{displayUser.department}</p>}
                             </div>
                         </div>
                     ) : (
@@ -184,7 +193,7 @@ function ResultPopup({ result, operator, onClose }: { result: ScanResult | null;
                     )}
 
                     {details.length > 0 && (
-                        <div className="mt-5 grid grid-cols-4 gap-3">
+                        <div className={`mt-5 grid gap-3 ${details.length === 2 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
                             {details.map(([label, value]) => (
                                 <div key={label} className="rounded-xl border border-stone-200 bg-stone-50 px-4 py-3">
                                     <p className="text-sm font-medium text-stone-500">{label}</p>
@@ -492,6 +501,7 @@ export default function CheckInPage() {
         const data = res?.data || {};
         const status: number | undefined = res?.status;
         const serverText: string = data.message || data.error || '';
+        const userInfo: CheckInOrder['user'] | undefined = data.user || data.order?.user;
 
         if (!res || (status ?? 0) >= 500) {
             return {
@@ -506,6 +516,7 @@ export default function CheckInPage() {
                 reason: 'Makanan untuk pesanan ini sudah diambil sebelumnya.',
                 hint: 'Jangan berikan makanan lagi.',
                 order: data.order,
+                user: userInfo,
                 checkInBy: data.checkedInBy || data.order?.checkedInBy,
                 checkInTime: data.checkInTime || data.order?.checkInTime,
             };
@@ -515,10 +526,12 @@ export default function CheckInPage() {
                 tone: 'warning', code, title: 'Salah kantin',
                 reason: serverText || 'Pesanan ini untuk kantin lain.',
                 hint: data.orderCanteen ? `Arahkan ke kantin ${data.orderCanteen}.` : 'Arahkan ke kantin yang benar.',
+                order: data.order,
+                user: userInfo,
             };
         }
         if (status === 409) {
-            return { tone: 'warning', code, title: 'Perlu dicek', reason: serverText, hint: 'Cari dengan nama lalu pilih karyawan yang benar.' };
+            return { tone: 'warning', code, title: 'Perlu dicek', reason: serverText, hint: 'Cari dengan nama lalu pilih karyawan yang benar.', order: data.order, user: userInfo };
         }
         if (status === 404) {
             const noOrder = /pesanan/i.test(data.error || '');
@@ -527,16 +540,17 @@ export default function CheckInPage() {
                 title: noOrder ? 'Tidak ada pesanan' : 'Tidak ditemukan',
                 reason: data.error || 'Data tidak ditemukan.',
                 hint: noOrder ? 'Karyawan ini tidak memesan makan untuk shift ini.' : 'Periksa kartu/barcode, atau cari dengan nama.',
+                user: userInfo,
             };
         }
         if (/dibatalkan/i.test(data.error || '')) {
-            return { tone: 'warning', code, title: 'Pesanan dibatalkan', reason: serverText, hint: 'Makanan tidak boleh diberikan.' };
+            return { tone: 'warning', code, title: 'Pesanan dibatalkan', reason: serverText, hint: 'Makanan tidak boleh diberikan.', order: data.order, user: userInfo };
         }
         if (status === 400 && data.message) {
             // Outside the shift's pickup window (server gives the details).
-            return { tone: 'warning', code, title: 'Belum bisa diambil', reason: data.message, hint: data.error && data.error !== data.message ? data.error : undefined };
+            return { tone: 'warning', code, title: 'Belum bisa diambil', reason: data.message, hint: data.error && data.error !== data.message ? data.error : undefined, order: data.order, user: userInfo };
         }
-        return { tone: 'error', code, title: 'Gagal', reason: serverText || 'Check-in tidak dapat diproses.' };
+        return { tone: 'error', code, title: 'Gagal', reason: serverText || 'Check-in tidak dapat diproses.', order: data.order, user: userInfo };
     };
 
     const handleCheckIn = async (method: 'manual' | 'qr', scannedCode?: string, userId?: string) => {
@@ -850,7 +864,7 @@ export default function CheckInPage() {
                                                 style={{ borderLeftColor: tone.ring }}
                                             >
                                                 <tone.Icon className="h-5 w-5 flex-shrink-0" style={{ color: tone.band }} />
-                                                <span className="min-w-0 flex-1 truncate text-base font-bold text-stone-900">{r.order?.user.name || r.code}</span>
+                                                <span className="min-w-0 flex-1 truncate text-base font-bold text-stone-900">{r.order?.user.name || r.user?.name || r.code}</span>
                                                 <span className="flex-shrink-0 text-xs font-bold uppercase" style={{ color: tone.band }}>{r.title}</span>
                                                 <span className="flex-shrink-0 font-mono text-sm tabular-nums text-stone-500">{format(r.at, 'HH:mm:ss')}</span>
                                             </button>
@@ -864,9 +878,9 @@ export default function CheckInPage() {
             </div>
 
             {showCamera && (
-                <dialog ref={node => { if (node && !node.open) node.showModal(); }} aria-labelledby="pickup-photo-title" onCancel={e => { e.preventDefault(); finishPhoto(undefined, true); }} className="m-auto max-h-[90dvh] w-[min(92vw,32rem)] overflow-auto rounded-xl bg-[#ffffff] p-4 text-stone-900 backdrop:bg-black/60">
+                <dialog ref={node => { if (node && !node.open) node.showModal(); }} aria-labelledby="pickup-photo-title" onCancel={e => { e.preventDefault(); finishPhoto(undefined, true); }} className="m-auto max-h-[90vh] w-[min(92vw,32rem)] overflow-auto rounded-xl bg-[#ffffff] p-4 text-stone-900 backdrop:bg-black/60">
                     <h2 id="pickup-photo-title" className="mb-3 text-lg font-bold">Foto bukti pengambilan</h2>
-                    <Webcam audio={false} ref={webcamRef} screenshotFormat="image/webp" className="max-h-[55dvh] w-full object-contain" onUserMediaError={() => toast.error('Kamera tidak tersedia. Lanjut tanpa foto.')} />
+                    <Webcam audio={false} ref={webcamRef} screenshotFormat="image/webp" className="max-h-[55vh] w-full object-contain" onUserMediaError={() => toast.error('Kamera tidak tersedia. Lanjut tanpa foto.')} />
                     <div className="mt-3 flex flex-wrap gap-2">
                         <button className="h-10 rounded-[10px] border border-[#e7e5e4] bg-[#fff] px-4 text-sm font-semibold text-[#44403c] hover:bg-[#fafaf9]" onClick={() => finishPhoto(undefined, true)}>Batal</button>
                         <button className="h-10 rounded-[10px] border border-[#e7e5e4] bg-[#fff] px-4 text-sm font-semibold text-[#44403c] hover:bg-[#fafaf9]" onClick={() => finishPhoto()}>Lanjut tanpa foto</button>
@@ -878,7 +892,7 @@ export default function CheckInPage() {
             <ResultPopup result={popup} operator={operator.trim()} onClose={closePopup} />
 
             {showQRScanner && (
-                <dialog ref={node => { if (node && !node.open) node.showModal(); }} aria-labelledby="barcode-scanner-title" onCancel={event => { event.preventDefault(); closeQRScanner(); }} className="m-auto max-h-[90dvh] w-[min(92vw,32rem)] overflow-auto rounded-xl bg-transparent backdrop:bg-black/60">
+                <dialog ref={node => { if (node && !node.open) node.showModal(); }} aria-labelledby="barcode-scanner-title" onCancel={event => { event.preventDefault(); closeQRScanner(); }} className="m-auto max-h-[90vh] w-[min(92vw,32rem)] overflow-auto rounded-xl bg-transparent backdrop:bg-black/60">
                     <div className="w-full max-w-lg space-y-4 rounded-[14px] border border-[#e7e5e4] bg-[#fff] p-6 text-[#1c1917] shadow-2xl">
                         <div className="flex items-center justify-between">
                             <div className="flex items-center gap-3">

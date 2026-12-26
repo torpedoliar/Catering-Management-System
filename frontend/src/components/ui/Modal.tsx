@@ -125,8 +125,8 @@ export function Modal({
                         className={`relative z-10 w-full ${SIZE_MAP[size]} max-h-[90vh] flex flex-col bg-[#fff] border border-[#e7e5e4] rounded-[14px] shadow-[0_20px_50px_rgba(28,25,23,0.18)] overflow-hidden focus:outline-none`}
                     >
                         {(title || description) && (
-                            <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#f0efed]">
-                                <div>
+                            <div className="flex flex-shrink-0 items-start justify-between gap-4 px-5 py-4 border-b border-[#f0efed]">
+                                <div className="min-w-0">
                                     {title && (
                                         <h2 id={titleId} className="m-0 text-[16px] font-bold text-[#1c1917]">
                                             {title}
@@ -140,15 +140,15 @@ export function Modal({
                                     type="button"
                                     aria-label="Tutup dialog"
                                     onClick={onClose}
-                                    className="w-8 h-8 rounded-[8px] inline-flex items-center justify-center text-[#78716c] hover:bg-[#f5f5f4] hover:text-[#1c1917] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
+                                    className="w-8 h-8 flex-shrink-0 rounded-[8px] inline-flex items-center justify-center text-[#78716c] hover:bg-[#f5f5f4] hover:text-[#1c1917] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
                                 >
                                     <X className="w-4 h-4" />
                                 </button>
                             </div>
                         )}
-                        <div className="p-5 overflow-y-auto flex-1">{children}</div>
+                        <div className="p-5 overflow-y-auto flex-auto min-h-0">{children}</div>
                         {footer && (
-                            <div className="px-5 py-3.5 border-t border-[#f0efed] bg-[#fafaf9] flex items-center justify-end gap-2.5">
+                            <div className="flex-shrink-0 px-5 py-3.5 border-t border-[#f0efed] bg-[#fafaf9] flex flex-wrap items-center justify-end gap-2.5">
                                 {footer}
                             </div>
                         )}

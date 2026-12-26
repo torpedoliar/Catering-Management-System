@@ -290,7 +290,7 @@ export function MenuDetailModal({
             ref={dialogRef}
             aria-labelledby={titleId}
             {...({ closedby: 'any' } as Record<string, string>)}
-            className="m-auto p-0 w-[calc(100%-24px)] max-w-[820px] max-h-[92dvh] open:flex flex-col bg-[#fff] border border-[#e7e5e4] rounded-[16px] shadow-[0_24px_60px_rgba(28,25,23,0.22)] overflow-hidden text-[#1c1917]"
+            className="menu-detail-dialog m-auto p-0 w-[calc(100%-24px)] max-w-[820px] bg-[#fff] border border-[#e7e5e4] rounded-[16px] shadow-[0_24px_60px_rgba(28,25,23,0.22)] overflow-hidden text-[#1c1917]"
         >
             {activeDay && (
                 <>
@@ -349,14 +349,14 @@ export function MenuDetailModal({
                     </div>
 
                     {/* Body */}
-                    <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+                    <div className="menu-detail-dialog-body p-4 sm:p-5">
                         {isZoomed && currentMenu?.menuItem.imageUrl ? (
                             <div className="flex flex-col items-center gap-3">
-                                <div className="relative w-full bg-[#1c1917] rounded-[12px] overflow-hidden flex items-center justify-center min-h-[300px] sm:min-h-[420px]">
+                                <div className="relative w-full bg-[#1c1917] rounded-[12px] overflow-hidden flex items-center justify-center min-h-[220px] sm:min-h-[360px]">
                                     <img
                                         src={currentMenu.menuItem.imageUrl}
                                         alt={currentMenu.menuItem.name}
-                                        className="max-h-[65dvh] w-full object-contain cursor-zoom-out"
+                                        className="menu-detail-zoom-img w-full h-auto object-contain cursor-zoom-out"
                                         onClick={() => setIsZoomed(false)}
                                     />
                                     <button
@@ -375,15 +375,15 @@ export function MenuDetailModal({
                         ) : (
                             <div className="grid grid-cols-1 md:grid-cols-[1.15fr_1fr] gap-5 items-start">
                                 {/* Left: Large Food Photo */}
-                                <div className="space-y-2.5 min-w-0">
-                                    <div className="relative aspect-[4/3] w-full max-h-[340px] rounded-[13px] bg-[#fafaf9] border border-[#e7e5e4] overflow-hidden flex items-center justify-center">
+                                <div className="space-y-2.5 min-w-0 w-full">
+                                    <div className="relative block w-full h-[220px] sm:h-[260px] md:h-[300px] rounded-[13px] bg-[#fafaf9] border border-[#e7e5e4] overflow-hidden">
                                         {currentMenu?.menuItem.imageUrl ? (
                                             <>
                                                 <img
                                                     src={currentMenu.menuItem.imageUrl}
                                                     alt={currentMenu.menuItem.name}
                                                     onClick={() => setIsZoomed(true)}
-                                                    className="w-full h-full object-contain cursor-zoom-in"
+                                                    className="absolute inset-0 w-full h-full object-contain cursor-zoom-in"
                                                 />
                                                 <button
                                                     type="button"
@@ -396,7 +396,7 @@ export function MenuDetailModal({
                                                 </button>
                                             </>
                                         ) : (
-                                            <div className="flex flex-col items-center justify-center gap-2 text-[#a8a29e] p-6 text-center">
+                                            <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-[#a8a29e] p-6 text-center">
                                                 <div className="w-14 h-14 rounded-full bg-[#fffbeb] border border-[#fde68a] text-[#d97706] flex items-center justify-center">
                                                     <UtensilsCrossed className="w-7 h-7" aria-hidden="true" />
                                                 </div>
@@ -415,7 +415,7 @@ export function MenuDetailModal({
 
                                     {/* Multi-menu thumbnail switcher */}
                                     {menus.length > 1 && (
-                                        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                                        <div className="flex w-full min-w-0 items-center gap-2 overflow-x-auto pb-0.5">
                                             {menus.map((m, idx) => {
                                                 const active = idx === safeMenuIdx;
                                                 return (

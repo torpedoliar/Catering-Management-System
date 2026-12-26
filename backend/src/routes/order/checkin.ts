@@ -148,11 +148,11 @@ router.post('/checkin/qr', authMiddleware, canteenMiddleware, upload.single('pho
         }
 
         if (order.status === 'CANCELLED') {
-            return res.status(400).json({ error: 'Pesanan sudah dibatalkan' });
+            return res.status(400).json({ error: 'Pesanan sudah dibatalkan', order, user: order.user });
         }
 
         if (order.status !== 'ORDERED') {
-            return res.status(400).json({ error: 'Order status invalid for check-in' });
+            return res.status(400).json({ error: 'Order status invalid for check-in', order, user: order.user });
         }
 
         // Canteen check-in enforcement validation (never skip when operatorCanteenId is omitted)
@@ -161,6 +161,8 @@ router.post('/checkin/qr', authMiddleware, canteenMiddleware, upload.single('pho
                 return res.status(400).json({
                     error: 'Pilih kantin terlebih dahulu',
                     message: 'Pos kantin wajib dipilih sebelum melakukan check-in.',
+                    order,
+                    user: order.user,
                 });
             }
             if (order.canteenId && order.canteenId !== operatorCanteenId) {
@@ -168,7 +170,9 @@ router.post('/checkin/qr', authMiddleware, canteenMiddleware, upload.single('pho
                     error: 'Lokasi kantin tidak sesuai',
                     message: `Pesanan ini untuk "${order.canteen?.name || 'kantin lain'}". Silakan arahkan ke kantin yang benar.`,
                     orderCanteen: order.canteen?.name,
-                    orderCanteenId: order.canteen?.id
+                    orderCanteenId: order.canteen?.id,
+                    order,
+                    user: order.user,
                 });
             }
         }
@@ -179,7 +183,9 @@ router.post('/checkin/qr', authMiddleware, canteenMiddleware, upload.single('pho
         if (!timeValidation.valid) {
             return res.status(400).json({
                 error: timeValidation.error,
-                message: timeValidation.message
+                message: timeValidation.message,
+                order,
+                user: order.user,
             });
         }
 
@@ -260,7 +266,7 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
 
         const users = await prisma.user.findMany({
             where: userId ? { id: userId } : { OR: [...(externalId ? [{ externalId }] : []), ...(nik ? [{ nik }] : [])] },
-            select: candidateSelect,
+            select: { ...candidateSelect, company: true, photo: true },
             take: 2,
         });
         if (users.length > 1) return res.status(409).json({ error: 'Kode cocok dengan lebih dari satu karyawan. Pilih karyawan terlebih dahulu.' });
@@ -286,7 +292,10 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
                     orderDate: { gte: today, lt: tomorrow },
                     status: 'ORDERED',
                 },
-                include: { shift: { include: { dayBreaks: true } } },
+                include: {
+                    shift: { include: { dayBreaks: true } },
+                    canteen: { select: { id: true, name: true, location: true } },
+                },
             }),
             prisma.order.findFirst({
                 where: {
@@ -294,7 +303,10 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
                     orderDate: { gte: yesterday, lt: today },
                     status: 'ORDERED',
                 },
-                include: { shift: { include: { dayBreaks: true } } },
+                include: {
+                    shift: { include: { dayBreaks: true } },
+                    canteen: { select: { id: true, name: true, location: true } },
+                },
             }),
         ]);
 
@@ -355,8 +367,13 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
         }
 
         if (!order) {
-            return res.status(404).json({ error: 'Tidak ada pesanan aktif untuk pengguna ini hari ini' });
+            return res.status(404).json({
+                error: 'Tidak ada pesanan aktif untuk pengguna ini hari ini',
+                user,
+            });
         }
+
+        const orderWithUser = { ...order, user };
 
         // [FIX 2 + FIX 4] Parallel fetch: cached settings + operator user
         const [settings, checkedInByUser] = await Promise.all([
@@ -373,10 +390,12 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
                 return res.status(400).json({
                     error: 'Pilih kantin terlebih dahulu',
                     message: 'Pos kantin wajib dipilih sebelum melakukan check-in.',
+                    order: orderWithUser,
+                    user,
                 });
             }
             if (order.canteenId && order.canteenId !== operatorCanteenId) {
-                const orderCanteen = await prisma.canteen.findUnique({
+                const orderCanteen = order.canteen || await prisma.canteen.findUnique({
                     where: { id: order.canteenId },
                     select: { id: true, name: true }
                 });
@@ -384,7 +403,9 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
                     error: 'Lokasi kantin tidak sesuai',
                     message: `Pesanan ini untuk "${orderCanteen?.name || 'kantin lain'}". Silakan arahkan ke kantin yang benar.`,
                     orderCanteen: orderCanteen?.name,
-                    orderCanteenId: orderCanteen?.id
+                    orderCanteenId: orderCanteen?.id,
+                    order: orderWithUser,
+                    user,
                 });
             }
         }
@@ -394,7 +415,9 @@ router.post('/checkin/manual', authMiddleware, canteenMiddleware, upload.single(
         if (!timeValidation.valid) {
             return res.status(400).json({
                 error: timeValidation.error,
-                message: timeValidation.message
+                message: timeValidation.message,
+                order: orderWithUser,
+                user,
             });
         }
 

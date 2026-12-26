@@ -189,7 +189,7 @@ export default function AnnouncementPopup() {
                 </div>
 
                 {/* Body */}
-                <div className="p-5 overflow-y-auto flex-1">
+                <div className="p-5 overflow-y-auto flex-auto min-h-0">
                     <h4 id="announcement-popup-title" className="text-[18px] font-bold text-[#1c1917] mb-2">
                         {current.title}
                     </h4>

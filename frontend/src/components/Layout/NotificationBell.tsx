@@ -421,10 +421,10 @@ export default function NotificationBell() {
                 <div
                     role="dialog"
                     aria-label="Pusat notifikasi"
-                    className="fixed sm:absolute right-3 sm:right-0 top-[68px] sm:top-auto sm:mt-2 w-[calc(100vw-24px)] sm:w-[420px] bg-[#fff] rounded-[16px] shadow-[0_16px_40px_rgba(28,25,23,0.14)] border border-[#e7e5e4] overflow-hidden z-50 origin-top-right"
+                    className="fixed sm:absolute right-3 sm:right-0 top-[68px] sm:top-auto sm:mt-2 w-[calc(100vw-24px)] sm:w-[420px] max-h-[calc(100vh-84px)] flex flex-col bg-[#fff] rounded-[16px] shadow-[0_16px_40px_rgba(28,25,23,0.14)] border border-[#e7e5e4] overflow-hidden z-50 origin-top-right"
                 >
                     {/* Header */}
-                    <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5 border-b border-[#f5f5f4]">
+                    <div className="flex flex-shrink-0 items-center justify-between px-4 pt-3.5 pb-2.5 border-b border-[#f5f5f4]">
                         <div className="flex items-center gap-2.5 min-w-0">
                             <div className="w-9 h-9 rounded-[10px] bg-[#fffbeb] border border-[#fde68a] text-[#b45309] flex items-center justify-center flex-shrink-0">
                                 <Bell className="w-[18px] h-[18px]" aria-hidden="true" />
@@ -480,7 +480,7 @@ export default function NotificationBell() {
 
                     {/* Optional Search Input */}
                     {searchOpen && (
-                        <div className="px-4 pt-2.5">
+                        <div className="flex-shrink-0 px-4 pt-2.5">
                             <div className="flex items-center gap-2 h-8 px-2.5 rounded-[9px] border border-[#e7e5e4] bg-[#fafaf9] focus-within:border-[#f59e0b] focus-within:bg-[#fff]">
                                 <Search className="w-3.5 h-3.5 text-[#a8a29e]" aria-hidden="true" />
                                 <input
@@ -506,7 +506,7 @@ export default function NotificationBell() {
                     )}
 
                     {/* 3 Summary KPI Cards (iPop style) */}
-                    <div className="grid grid-cols-3 gap-2 px-4 pt-3">
+                    <div className="flex-shrink-0 grid grid-cols-3 gap-2 px-4 pt-3">
                         <button
                             type="button"
                             onClick={() => setActiveCategory(activeCategory === 'action' ? 'all' : 'action')}
@@ -561,7 +561,7 @@ export default function NotificationBell() {
                     <div
                         role="tablist"
                         aria-label="Kategori notifikasi"
-                        className="mx-4 mt-2.5 p-1 rounded-[10px] bg-[#f5f5f4] grid grid-cols-4 gap-1"
+                        className="flex-shrink-0 mx-4 mt-2.5 p-1 rounded-[10px] bg-[#f5f5f4] grid grid-cols-4 gap-1"
                     >
                         {tabs.map((tab) => {
                             const active = activeCategory === tab.key;
@@ -592,7 +592,7 @@ export default function NotificationBell() {
                     </div>
 
                     {/* Categorized & Date-grouped Notification List */}
-                    <div className="max-h-[370px] overflow-y-auto px-3 py-2.5 space-y-3">
+                    <div className="flex-1 min-h-0 max-h-[370px] overflow-y-auto px-3 py-2.5 space-y-3">
                         {filtered.length === 0 ? (
                             <div className="py-10 text-center text-[#78716c] flex flex-col items-center justify-center">
                                 <Bell className="w-7 h-7 text-[#d6d3d1] mb-2" aria-hidden="true" />
@@ -638,7 +638,7 @@ export default function NotificationBell() {
                     </div>
 
                     {/* Footer */}
-                    <div className="flex items-center justify-between px-4 py-2.5 border-t border-[#f0efed] bg-[#fafaf9]">
+                    <div className="flex flex-shrink-0 items-center justify-between px-4 py-2.5 border-t border-[#f0efed] bg-[#fafaf9]">
                         <span className="text-[11.5px] text-[#78716c] font-medium">
                             {pushPermission === 'granted'
                                 ? 'Notifikasi desktop aktif'

@@ -831,7 +831,7 @@ export default function UserManagementPage() {
 
                     {showCamera && (
                         <div className="fixed inset-0 bg-[#000]/90 z-[60] flex flex-col items-center justify-center p-4">
-                            <div className="relative w-full max-w-md bg-[#000] rounded-[14px] overflow-hidden aspect-[3/4]">
+                            <div className="relative w-full max-w-md max-h-[80vh] bg-[#000] rounded-[14px] overflow-hidden aspect-[3/4]">
                                 <Webcam
                                     audio={false}
                                     ref={webcamRef}

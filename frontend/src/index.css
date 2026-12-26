@@ -132,6 +132,26 @@ dialog:modal {
   overscroll-behavior: contain;
 }
 
+.menu-detail-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: 92vh;
+  max-height: 92dvh;
+  max-width: min(calc(100vw - 24px), 820px);
+}
+
+.menu-detail-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.menu-detail-zoom-img {
+  max-height: 60vh;
+  max-height: 60dvh;
+}
+
 dialog::backdrop {
   background: rgba(28, 25, 23, 0.55);
   backdrop-filter: blur(2px);
