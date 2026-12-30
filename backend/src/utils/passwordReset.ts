@@ -2,7 +2,9 @@ import crypto from 'crypto';
 import ExcelJS from 'exceljs';
 import { Prisma, Role } from '@prisma/client';
 
-export const BULK_RESET_MAX_USERS = 500;
+// ponytail: unique mode hashes with pure-JS bcryptjs (cost 10) on the main event loop (~2-3 min for 2000 users);
+// upgrade to worker threads / background job queue if batches grow larger or proxy_read_timeout < 180s.
+export const BULK_RESET_MAX_USERS = 2000;
 export const ACCESS_TOKEN_REVOKE_TTL_SEC = 1000; // > 15m access token lifetime
 
 const UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // excludes I, O

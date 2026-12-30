@@ -527,7 +527,7 @@ export default function BlacklistPage() {
                                 rows={2}
                                 value={unblockReason}
                                 onChange={(e) => setUnblockReason(e.target.value)}
-                                placeholder="Contoh: Sanggahan diterima dengan bukti lembur..."
+                                placeholder="Contoh: Banding diterima dengan bukti lembur..."
                             />
                         </Field>
 

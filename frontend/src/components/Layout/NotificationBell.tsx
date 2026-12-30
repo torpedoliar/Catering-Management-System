@@ -54,7 +54,7 @@ function classifyNotification(n: Notification, userRole?: string): CategoryMeta 
     const route = notificationToRoute(n, userRole);
 
     const destMap = (r: string): string => {
-        if (r.startsWith('/admin/messages')) return 'Buka Sanggahan';
+        if (r.startsWith('/admin/messages')) return 'Buka Banding';
         if (r.startsWith('/admin/blacklist')) return 'Buka Blacklist';
         if (r.startsWith('/admin/backup')) return 'Buka Backup';
         if (r.startsWith('/admin/dashboard')) return 'Buka Dashboard';
@@ -64,10 +64,10 @@ function classifyNotification(n: Notification, userRole?: string): CategoryMeta 
         return 'Beranda';
     };
 
-    if (rt === 'MESSAGE' || t.startsWith('Pengajuan Sanggahan')) {
+    if (rt === 'MESSAGE' || t.startsWith('Pengajuan Banding') || t.startsWith('Pengajuan Sanggahan')) {
         return {
             bucket: 'action',
-            badgeLabel: 'Sanggahan',
+            badgeLabel: 'Banding',
             badgeClass: 'bg-[#fff7ed] text-[#c2410c] border-[#fed7aa]',
             iconBgClass: 'bg-[#fff7ed] text-[#ea580c] border-[#fed7aa]',
             destLabel: destMap(route),
@@ -101,14 +101,16 @@ function classifyNotification(n: Notification, userRole?: string): CategoryMeta 
         rt === 'ORDER' ||
         t.startsWith('⚠️ Pelanggaran') ||
         t.startsWith('❌ Pesanan') ||
+        t.startsWith('Banding Disetujui') ||
+        t.startsWith('Banding Ditolak') ||
         t.startsWith('Sanggahan Disetujui') ||
         t.startsWith('Sanggahan Ditolak')
     ) {
-        const isSuccess = t.startsWith('Sanggahan Disetujui') || n.type === 'SUCCESS';
-        const isDanger = t.startsWith('❌') || t.startsWith('Sanggahan Ditolak') || n.type === 'DANGER';
+        const isSuccess = t.startsWith('Banding Disetujui') || t.startsWith('Sanggahan Disetujui') || n.type === 'SUCCESS';
+        const isDanger = t.startsWith('❌') || t.startsWith('Banding Ditolak') || t.startsWith('Sanggahan Ditolak') || n.type === 'DANGER';
         return {
             bucket: 'order',
-            badgeLabel: t.startsWith('Sanggahan') ? 'Sanggahan' : t.startsWith('⚠️') ? 'Pelanggaran' : 'Pesanan',
+            badgeLabel: (t.startsWith('Banding') || t.startsWith('Sanggahan')) ? 'Banding' : t.startsWith('⚠️') ? 'Pelanggaran' : 'Pesanan',
             badgeClass: isSuccess
                 ? 'bg-[#dcfce7] text-[#166534] border-[#bbf7d0]'
                 : isDanger
@@ -306,7 +308,7 @@ export default function NotificationBell() {
 
     const renderCategoryIcon = (n: Notification, meta: CategoryMeta) => {
         const t = n.title || '';
-        if (n.relatedType === 'MESSAGE' || t.startsWith('Pengajuan Sanggahan')) {
+        if (n.relatedType === 'MESSAGE' || t.startsWith('Pengajuan Banding') || t.startsWith('Pengajuan Sanggahan')) {
             return <MessageSquare className="w-4 h-4" aria-hidden="true" />;
         }
         if (n.relatedType === 'BLACKLIST' || t.startsWith('🚫')) {

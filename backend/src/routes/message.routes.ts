@@ -156,7 +156,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     }
 });
 
-// Submit Appeal / Sanggahan for NO_SHOW order (User)
+// Submit Appeal / Banding for NO_SHOW order (User)
 router.post('/appeal', authMiddleware, upload.single('photo'), async (req: AuthRequest, res: Response) => {
     try {
         const { orderId, content } = req.body;
@@ -183,13 +183,13 @@ router.post('/appeal', authMiddleware, upload.single('photo'), async (req: AuthR
         const diffDays = diffTime / (1000 * 60 * 60 * 24);
         
         if (diffDays > 7.5) { // give a lit bit of timezone leeway
-            return res.status(400).json({ error: 'Melewati batas pengajuan sanggahan (Maksimal 7 hari dari tanggal pesanan)' });
+            return res.status(400).json({ error: 'Melewati batas pengajuan banding (Maksimal 7 hari dari tanggal pesanan)' });
         }
         if (order.userId !== userId) {
             return res.status(403).json({ error: 'Anda tidak memiliki akses ke order ini' });
         }
         if (order.status !== 'NO_SHOW') {
-            return res.status(400).json({ error: 'Sanggahan hanya bisa diajukan untuk pesanan yang tidak diambil (NO_SHOW)' });
+            return res.status(400).json({ error: 'Banding hanya bisa diajukan untuk pesanan yang tidak diambil (NO_SHOW)' });
         }
 
         // Check if an appeal already exists for this order
@@ -197,7 +197,7 @@ router.post('/appeal', authMiddleware, upload.single('photo'), async (req: AuthR
             where: { orderId, userId, type: 'APPEAL' }
         });
         if (existingAppeal) {
-            return res.status(400).json({ error: 'Anda sudah mengajukan sanggahan untuk pesanan ini' });
+            return res.status(400).json({ error: 'Anda sudah mengajukan banding untuk pesanan ini' });
         }
 
         // Process photo if uploaded
@@ -232,10 +232,10 @@ router.post('/appeal', authMiddleware, upload.single('photo'), async (req: AuthR
         });
 
         // 🔔 Send push/in-app notification to all Admins about this new appeal
-        const notifTitle = 'Pengajuan Sanggahan Baru';
+        const notifTitle = 'Pengajuan Banding Baru';
         // Note: Using a basic date string formatter to avoid importing date-fns if not already imported
         const dateStr = new Date(message.orderDate).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
-        const notifMessage = `Sanggahan baru dari ${message.user.name} untuk pesanan tanggal ${dateStr}`;
+        const notifMessage = `Banding baru dari ${message.user.name} untuk pesanan tanggal ${dateStr}`;
         await NotificationService.notifyAdmins(
             notifTitle,
             notifMessage,
@@ -244,12 +244,12 @@ router.post('/appeal', authMiddleware, upload.single('photo'), async (req: AuthR
         );
 
         res.status(201).json({
-            message: 'Sanggahan berhasil diajukan',
+            message: 'Banding berhasil diajukan',
             data: message,
         });
     } catch (error) {
         console.error('Create appeal error:', error);
-        res.status(500).json({ error: 'Gagal mengajukan sanggahan' });
+        res.status(500).json({ error: 'Gagal mengajukan banding' });
     }
 });
 
@@ -268,11 +268,11 @@ router.put('/:id/resolve', authMiddleware, adminMiddleware, async (req: AuthRequ
         });
 
         if (!message || message.type !== 'APPEAL') {
-            return res.status(404).json({ error: 'Sanggahan tidak ditemukan' });
+            return res.status(404).json({ error: 'Banding tidak ditemukan' });
         }
 
         if (message.status !== 'PENDING') {
-            return res.status(400).json({ error: `Sanggahan sudah di-${message.status.toLowerCase()}` });
+            return res.status(400).json({ error: `Banding sudah di-${message.status.toLowerCase()}` });
         }
 
         const adminName = req.user?.name || 'Admin';
@@ -326,7 +326,7 @@ router.put('/:id/resolve', authMiddleware, adminMiddleware, async (req: AuthRequ
                             data: {
                                 isActive: false,
                                 endDate: getNow(),
-                                reason: activeBlacklist.reason + ` [Blokir dibuka oleh ${adminName} - sanggahan disetujui]`,
+                                reason: activeBlacklist.reason + ` [Blokir dibuka oleh ${adminName} - banding disetujui]`,
                             },
                         });
                     }
@@ -338,10 +338,10 @@ router.put('/:id/resolve', authMiddleware, adminMiddleware, async (req: AuthRequ
 
         // 🔔 Send push/in-app notification to the user about their appeal
         if (resolvedMessage.userId) {
-            const notifTitle = `Sanggahan ${status === 'APPROVED' ? 'Disetujui' : 'Ditolak'}`;
+            const notifTitle = `Banding ${status === 'APPROVED' ? 'Disetujui' : 'Ditolak'}`;
             const notifMessage = status === 'APPROVED' 
-                ? `Admin ${adminName} menyetujui sanggahan Anda. Strike Anda otomatis berkurang.` 
-                : `Admin ${adminName} menolak sanggahan Anda.`;
+                ? `Admin ${adminName} menyetujui banding Anda. Strike Anda otomatis berkurang.` 
+                : `Admin ${adminName} menolak banding Anda.`;
             const notifType = status === 'APPROVED' ? 'SUCCESS' : 'DANGER';
 
             // FE-NOTIF-NAV: appeal resolution points to the order (where the
@@ -358,12 +358,12 @@ router.put('/:id/resolve', authMiddleware, adminMiddleware, async (req: AuthRequ
         }
 
         res.json({
-            message: `Sanggahan berhasil di-${status.toLowerCase()}`,
+            message: `Banding berhasil di-${status.toLowerCase()}`,
             data: resolvedMessage,
         });
     } catch (error) {
         console.error('Resolve appeal error:', error);
-        res.status(500).json({ error: 'Gagal memproses sanggahan' });
+        res.status(500).json({ error: 'Gagal memproses banding' });
     }
 });
 

@@ -30,6 +30,6 @@ Peta navigasi dan aturan inti untuk repo **Catering Management System** (`backen
 | Karyawan, impor Excel, company/divisi/dept | `backend/src/routes/user.routes.ts`, `backend/src/routes/company.routes.ts` | `docs/modules/users-org.md` |
 | Menu mingguan, rating, manajemen & portal vendor | `backend/src/routes/weekly-menu.routes.ts`, `backend/src/routes/vendor.routes.ts` | `docs/modules/menu-vendor.md` |
 | SSE, Web Push, FCM, notifikasi lokal, deep-link | `backend/src/controllers/sse.controller.ts`, `frontend/src/contexts/SSEContext.tsx` | `docs/modules/realtime-notifications.md` |
-| Keluhan, sanggahan, pengumuman, perjanjian, SMTP | `backend/src/routes/message.routes.ts`, `backend/src/routes/announcement.routes.ts` | `docs/modules/comms-feedback.md` |
+| Keluhan, banding, pengumuman, perjanjian, SMTP | `backend/src/routes/message.routes.ts`, `backend/src/routes/announcement.routes.ts` | `docs/modules/comms-feedback.md` |
 | Bootstrap, Redis/cache, audit, settings, backup, update | `backend/src/index.ts`, `backend/src/services/server.service.ts` | `docs/modules/platform-ops.md` |
 | Router, Layout, UI primitives, Vite/Capacitor | `frontend/src/App.tsx`, `frontend/src/components/Layout/navConfig.ts` | `docs/modules/frontend-shell.md` |

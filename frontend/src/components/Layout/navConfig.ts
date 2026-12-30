@@ -76,7 +76,7 @@ export const NAV_GROUPS: NavGroupConfig[] = [
                 icon: History,
                 roles: ['USER', 'CANTEEN', 'ADMIN'],
                 group: 'Karyawan',
-                keywords: ['riwayat', 'history', 'pesanan', 'sanggahan', 'batal'],
+                keywords: ['riwayat', 'history', 'pesanan', 'banding', 'batal'],
             },
         ],
     },
@@ -126,11 +126,11 @@ export const NAV_GROUPS: NavGroupConfig[] = [
             },
             {
                 path: '/admin/messages',
-                label: 'Pesan & Sanggahan',
+                label: 'Pesan & Banding',
                 icon: MessageSquare,
                 roles: ['ADMIN'],
                 group: 'Operasional',
-                keywords: ['pesan', 'sanggahan', 'keluhan', 'appeal'],
+                keywords: ['pesan', 'banding', 'keluhan', 'appeal'],
                 badgeKey: 'pendingMessages',
             },
             {

@@ -5,7 +5,9 @@ import {
     TextareaHTMLAttributes,
     ReactNode,
     useId,
+    useState,
 } from 'react';
+import { Eye, EyeOff } from 'lucide-react';
 
 export interface FieldProps {
     label?: string;
@@ -59,9 +61,12 @@ export interface InputProps extends InputHTMLAttributes<HTMLInputElement> {
 }
 
 export const Input = forwardRef<HTMLInputElement, InputProps>(
-    ({ error, label, hint, leftIcon, id, required, className = '', ...rest }, ref) => {
+    ({ error, label, hint, leftIcon, id, required, type, className = '', ...rest }, ref) => {
         const autoId = useId();
         const inputId = id || autoId;
+        const [showPassword, setShowPassword] = useState(false);
+        const isPassword = type === 'password';
+        const effectiveType = isPassword && showPassword ? 'text' : type;
 
         const control = (
             <div className="relative flex items-center">
@@ -73,12 +78,14 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
                 <input
                     ref={ref}
                     id={inputId}
+                    type={effectiveType}
                     aria-invalid={error ? true : undefined}
                     required={required}
                     className={[
                         'w-full h-10 rounded-[10px] bg-[#fff] text-[14px] text-[#1c1917] placeholder:text-[#a8a29e]',
                         'transition-colors duration-150 focus:outline-none',
-                        leftIcon ? 'pl-9 pr-3' : 'px-3',
+                        leftIcon ? 'pl-9' : 'pl-3',
+                        isPassword ? 'pr-10 [&::-ms-reveal]:hidden [&::-ms-clear]:hidden' : 'pr-3',
                         error
                             ? 'border-2 border-[#dc2626] focus:ring-2 focus:ring-[#dc2626]/20'
                             : 'border border-[#d6d3d1] focus:border-[#f59e0b] focus:ring-2 focus:ring-[#f59e0b]/25',
@@ -89,6 +96,22 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(
                         .join(' ')}
                     {...rest}
                 />
+                {isPassword && (
+                    <button
+                        type="button"
+                        disabled={rest.disabled}
+                        aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                        aria-pressed={showPassword}
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-2 w-7 h-7 inline-flex items-center justify-center rounded-[6px] text-[#78716c] hover:text-[#1c1917] hover:bg-[#f5f5f4] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b] disabled:opacity-50 disabled:cursor-not-allowed border-0 bg-transparent cursor-pointer transition-colors"
+                    >
+                        {showPassword ? (
+                            <EyeOff className="w-4 h-4" aria-hidden="true" />
+                        ) : (
+                            <Eye className="w-4 h-4" aria-hidden="true" />
+                        )}
+                    </button>
+                )}
             </div>
         );
 

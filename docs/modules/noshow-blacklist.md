@@ -17,7 +17,7 @@ Memproses pesanan `ORDERED` yang melewati akhir shift menjadi `NO_SHOW` secara t
 - **Cache Redis**: `blacklist:active:${userId}` (TTL 60 detik, diinvalidasi saat `ensureActiveBlacklist()`, unblock, update, atau `checkAndExpireBlacklists()`).
 - **Event SSE dipancarkan**: `order:noshow`, `user:blacklisted`, `user:unblocked`, `user:strikes-reset`.
 - **Memanggil**: `backend/src/services/order.service.ts` (`runSerializable`, `OrderService`), `backend/src/services/time.service.ts`, `backend/src/utils/shift-utils.ts` (`calculateShiftEndDateTime`), `backend/src/utils/orderDate.ts`, `backend/src/services/notification.service.ts`, `backend/src/services/audit.service.ts`, `backend/src/services/cache.service.ts`.
-- **Dipanggil oleh**: `backend/src/index.ts` (`startScheduler` / `stopScheduler`), `backend/src/routes/order/create.ts` & `bulk.ts` (`blacklistMiddleware`), `backend/src/routes/message.routes.ts` (sanggahan `APPEAL`).
+- **Dipanggil oleh**: `backend/src/index.ts` (`startScheduler` / `stopScheduler`), `backend/src/routes/order/create.ts` & `bulk.ts` (`blacklistMiddleware`), `backend/src/routes/message.routes.ts` (banding `APPEAL`).
 
 ## Perintah Tes
 Tidak ada file `*.test.ts` khusus untuk `noshow.service.ts` atau `blacklist.middleware.ts` (belum ada unit test langsung). Uji kompilasi:

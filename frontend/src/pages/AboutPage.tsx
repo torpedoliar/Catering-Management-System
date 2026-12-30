@@ -30,7 +30,7 @@ export default function AboutPage() {
         { title: 'Check-in barcode/QR', desc: 'Verifikasi pengambilan cepat dengan barcode unik di kantin.' },
         { title: 'Kontrol departemen', desc: 'Akses shift dan lokasi kantin per struktur organisasi.' },
         { title: 'Pembaruan real-time', desc: 'Status pesanan dan pengumuman diperbarui via SSE.' },
-        { title: 'Sistem strike & blacklist', desc: 'Pencatatan otomatis untuk pesanan tidak diambil beserta sanggahan.' },
+        { title: 'Sistem strike & blacklist', desc: 'Pencatatan otomatis untuk pesanan tidak diambil beserta banding.' },
     ];
 
     return (

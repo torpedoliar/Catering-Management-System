@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Eye, EyeOff, Check, AlertCircle, Ban, AlertTriangle, RefreshCw } from 'lucide-react';
+import { Check, AlertCircle, Ban, AlertTriangle, RefreshCw } from 'lucide-react';
 import { format } from 'date-fns';
 import { formatDateTimeShortWIB } from '../utils/timezone';
 import toast from 'react-hot-toast';
@@ -59,9 +59,6 @@ export default function SettingsPage() {
     const [currentPassword, setCurrentPassword] = useState('');
     const [newPassword, setNewPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
-    const [showCurrentPassword, setShowCurrentPassword] = useState(false);
-    const [showNewPassword, setShowNewPassword] = useState(false);
-    const [showConfirmPassword, setShowConfirmPassword] = useState(false);
     const [isLoading, setIsLoading] = useState(false);
 
     const [settings, setSettings] = useState<SystemSettings | null>(null);
@@ -455,42 +452,22 @@ export default function SettingsPage() {
                 </p>
 
                 <form onSubmit={handleChangePassword} className="space-y-4 max-w-md">
-                    <div className="relative">
-                        <Input
-                            label="Password saat ini"
-                            type={showCurrentPassword ? 'text' : 'password'}
-                            value={currentPassword}
-                            onChange={(e) => setCurrentPassword(e.target.value)}
-                            placeholder="Masukkan password saat ini"
-                            className="pr-10"
-                        />
-                        <button
-                            type="button"
-                            aria-label={showCurrentPassword ? 'Sembunyikan password saat ini' : 'Tampilkan password saat ini'}
-                            onClick={() => setShowCurrentPassword(!showCurrentPassword)}
-                            className="absolute right-2.5 top-[29px] w-7 h-7 flex items-center justify-center rounded-[6px] text-[#78716c] hover:bg-[#f5f5f4] border-0 bg-transparent cursor-pointer"
-                        >
-                            {showCurrentPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                    </div>
+                    <Input
+                        label="Password saat ini"
+                        type="password"
+                        value={currentPassword}
+                        onChange={(e) => setCurrentPassword(e.target.value)}
+                        placeholder="Masukkan password saat ini"
+                    />
 
-                    <div className="relative">
+                    <div>
                         <Input
                             label="Password baru"
-                            type={showNewPassword ? 'text' : 'password'}
+                            type="password"
                             value={newPassword}
                             onChange={(e) => setNewPassword(e.target.value)}
                             placeholder="Masukkan password baru"
-                            className="pr-10"
                         />
-                        <button
-                            type="button"
-                            aria-label={showNewPassword ? 'Sembunyikan password baru' : 'Tampilkan password baru'}
-                            onClick={() => setShowNewPassword(!showNewPassword)}
-                            className="absolute right-2.5 top-[29px] w-7 h-7 flex items-center justify-center rounded-[6px] text-[#78716c] hover:bg-[#f5f5f4] border-0 bg-transparent cursor-pointer"
-                        >
-                            {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
                         {newPassword && (
                             <div className="mt-2 space-y-1 text-[12px]">
                                 <div className={`flex items-center gap-1.5 ${passwordChecks.length ? 'text-[#15803d]' : 'text-[#78716c]'}`}>
@@ -505,25 +482,14 @@ export default function SettingsPage() {
                         )}
                     </div>
 
-                    <div className="relative">
-                        <Input
-                            label="Konfirmasi password baru"
-                            type={showConfirmPassword ? 'text' : 'password'}
-                            value={confirmPassword}
-                            onChange={(e) => setConfirmPassword(e.target.value)}
-                            placeholder="Ulangi password baru"
-                            error={confirmPassword && !passwordsMatch ? 'Password tidak cocok' : undefined}
-                            className="pr-10"
-                        />
-                        <button
-                            type="button"
-                            aria-label={showConfirmPassword ? 'Sembunyikan konfirmasi password' : 'Tampilkan konfirmasi password'}
-                            onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                            className="absolute right-2.5 top-[29px] w-7 h-7 flex items-center justify-center rounded-[6px] text-[#78716c] hover:bg-[#f5f5f4] border-0 bg-transparent cursor-pointer"
-                        >
-                            {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                        </button>
-                    </div>
+                    <Input
+                        label="Konfirmasi password baru"
+                        type="password"
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Ulangi password baru"
+                        error={confirmPassword && !passwordsMatch ? 'Password tidak cocok' : undefined}
+                    />
 
                     <Button
                         type="submit"

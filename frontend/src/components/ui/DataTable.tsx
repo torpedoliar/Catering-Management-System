@@ -1,4 +1,5 @@
 import { ReactNode, useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
 import { Search, ArrowUp, ArrowDown, ArrowUpDown, MoreHorizontal } from 'lucide-react';
 import { EmptyState } from './EmptyState';
@@ -95,6 +96,8 @@ export function DataTable<T>({
     const [localSearch, setLocalSearch] = useState(searchValue ?? '');
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+    const [menuPos, setMenuPos] = useState<{ top?: number; bottom?: number; right: number } | null>(null);
+    const menuRef = useRef<HTMLDivElement | null>(null);
 
     useEffect(() => {
         if (searchValue !== undefined && searchValue !== localSearch) {
@@ -105,15 +108,26 @@ export function DataTable<T>({
 
     useEffect(() => {
         if (!openMenuId) return;
-        const onDocClick = () => setOpenMenuId(null);
+        const close = () => {
+            setOpenMenuId(null);
+            setMenuPos(null);
+        };
+        const onDocClick = (e: MouseEvent) => {
+            if (menuRef.current?.contains(e.target as Node)) return;
+            close();
+        };
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') setOpenMenuId(null);
+            if (e.key === 'Escape') close();
         };
         document.addEventListener('click', onDocClick);
         document.addEventListener('keydown', onKey);
+        window.addEventListener('scroll', close, true);
+        window.addEventListener('resize', close);
         return () => {
             document.removeEventListener('click', onDocClick);
             document.removeEventListener('keydown', onKey);
+            window.removeEventListener('scroll', close, true);
+            window.removeEventListener('resize', close);
         };
     }, [openMenuId]);
 
@@ -360,37 +374,27 @@ export function DataTable<T>({
                                                             aria-expanded={openMenuId === id}
                                                             onClick={(e) => {
                                                                 e.stopPropagation();
-                                                                setOpenMenuId(openMenuId === id ? null : id);
+                                                                if (openMenuId === id) {
+                                                                    setOpenMenuId(null);
+                                                                    setMenuPos(null);
+                                                                    return;
+                                                                }
+                                                                const rect = e.currentTarget.getBoundingClientRect();
+                                                                const estHeight = visibleActions.length * 36 + 12;
+                                                                const spaceBelow = window.innerHeight - rect.bottom;
+                                                                const openUp = spaceBelow < estHeight && rect.top > spaceBelow;
+                                                                const right = Math.max(8, window.innerWidth - rect.right);
+                                                                setMenuPos(
+                                                                    openUp
+                                                                        ? { bottom: window.innerHeight - rect.top + 4, right }
+                                                                        : { top: rect.bottom + 4, right }
+                                                                );
+                                                                setOpenMenuId(id);
                                                             }}
                                                             className="w-[30px] h-[30px] rounded-[8px] inline-flex items-center justify-center text-[#78716c] hover:bg-[#f5f5f4] hover:text-[#1c1917] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#f59e0b]"
                                                         >
                                                             <MoreHorizontal className="w-4 h-4" />
                                                         </button>
-                                                        {openMenuId === id && (
-                                                            <div
-                                                                role="menu"
-                                                                className="absolute right-0 mt-1 w-44 bg-[#fff] border border-[#e7e5e4] rounded-[10px] shadow-[0_8px_24px_rgba(28,25,23,0.12)] py-1 z-30 text-left"
-                                                            >
-                                                                {visibleActions.map((action) => (
-                                                                    <button
-                                                                        key={action.label}
-                                                                        type="button"
-                                                                        role="menuitem"
-                                                                        onClick={() => {
-                                                                            setOpenMenuId(null);
-                                                                            action.onClick(row);
-                                                                        }}
-                                                                        className={`w-full text-left px-3 py-2 text-[13px] font-medium cursor-pointer transition-colors ${
-                                                                            action.danger
-                                                                                ? 'text-[#b91c1c] hover:bg-[#fee2e2]/50'
-                                                                                : 'text-[#1c1917] hover:bg-[#fafaf9]'
-                                                                        }`}
-                                                                    >
-                                                                        {action.label}
-                                                                    </button>
-                                                                ))}
-                                                            </div>
-                                                        )}
                                                     </div>
                                                 )}
                                             </td>
@@ -404,6 +408,48 @@ export function DataTable<T>({
             )}
 
             {footer}
+
+            {openMenuId && menuPos && rowActions && (() => {
+                const activeRow = data.find((r) => getRowId(r) === openMenuId);
+                if (!activeRow) return null;
+                const actions = rowActions.filter((a) => !a.hidden?.(activeRow));
+                if (actions.length === 0) return null;
+                return createPortal(
+                    <div
+                        ref={menuRef}
+                        role="menu"
+                        style={{
+                            position: 'fixed',
+                            top: menuPos.top,
+                            bottom: menuPos.bottom,
+                            right: menuPos.right,
+                        }}
+                        className="w-44 bg-[#fff] border border-[#e7e5e4] rounded-[10px] shadow-[0_8px_24px_rgba(28,25,23,0.16)] py-1 z-[60] text-left"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        {actions.map((action) => (
+                            <button
+                                key={action.label}
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                    setOpenMenuId(null);
+                                    setMenuPos(null);
+                                    action.onClick(activeRow);
+                                }}
+                                className={`w-full text-left px-3 py-2 text-[13px] font-medium cursor-pointer transition-colors ${
+                                    action.danger
+                                        ? 'text-[#b91c1c] hover:bg-[#fee2e2]/50'
+                                        : 'text-[#1c1917] hover:bg-[#fafaf9]'
+                                }`}
+                            >
+                                {action.label}
+                            </button>
+                        ))}
+                    </div>,
+                    document.body
+                );
+            })()}
         </section>
     );
 }

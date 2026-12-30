@@ -41,6 +41,8 @@ function titlePrefixToRoute(title: string): NotificationRelatedType | null {
     if (
         title.startsWith('⚠️ Pelanggaran') ||
         title.startsWith('❌ Pesanan Dibatalkan') ||
+        title.startsWith('Banding Disetujui') ||
+        title.startsWith('Banding Ditolak') ||
         title.startsWith('Sanggahan Disetujui') ||
         title.startsWith('Sanggahan Ditolak')
     ) return 'ORDER';
@@ -48,7 +50,7 @@ function titlePrefixToRoute(title: string): NotificationRelatedType | null {
         title.startsWith('🚫 Akun Diblokir') ||
         title.startsWith('🚫 User Auto-Blacklist')
     ) return 'BLACKLIST';
-    if (title.startsWith('Pengajuan Sanggahan')) return 'MESSAGE';
+    if (title.startsWith('Pengajuan Banding') || title.startsWith('Pengajuan Sanggahan')) return 'MESSAGE';
     if (title.startsWith('📊 Laporan No-Show Harian')) return 'NONE'; // admin
     if (title.startsWith('Auto Backup Gagal')) return 'NONE';         // admin
     return null;

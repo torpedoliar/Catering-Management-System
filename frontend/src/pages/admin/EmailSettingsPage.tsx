@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Server, Send, CheckCircle, Eye, EyeOff, Info } from 'lucide-react';
+import { Server, Send, CheckCircle, Info } from 'lucide-react';
 import toast from 'react-hot-toast';
 import { api } from '../../contexts/AuthContext';
 import {
@@ -36,7 +36,6 @@ export default function EmailSettingsPage() {
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [isTesting, setIsTesting] = useState(false);
-    const [showPassword, setShowPassword] = useState(false);
     const [testEmail, setTestEmail] = useState('');
 
     useEffect(() => {
@@ -125,7 +124,7 @@ export default function EmailSettingsPage() {
                     <div>
                         <h2 className="text-[15px] font-bold text-[#1c1917]">Aktifkan notifikasi email</h2>
                         <p className="text-[12.5px] text-[#78716c]">
-                            Kirim notifikasi email otomatis ketika ada keluhan atau sanggahan baru
+                            Kirim notifikasi email otomatis ketika ada keluhan atau banding baru
                         </p>
                     </div>
                     <button
@@ -175,23 +174,12 @@ export default function EmailSettingsPage() {
                         />
                     </Field>
                     <Field label="Password / App Password">
-                        <div className="relative">
-                            <Input
-                                type={showPassword ? 'text' : 'password'}
-                                value={settings.smtpPass || ''}
-                                onChange={(e) => setSettings((s) => ({ ...s, smtpPass: e.target.value }))}
-                                placeholder="••••••••"
-                                className="pr-10"
-                            />
-                            <button
-                                type="button"
-                                aria-label={showPassword ? 'Sembunyikan password' : 'Tampilkan password'}
-                                onClick={() => setShowPassword(!showPassword)}
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#78716c] bg-transparent border-0 cursor-pointer p-1"
-                            >
-                                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                            </button>
-                        </div>
+                        <Input
+                            type="password"
+                            value={settings.smtpPass || ''}
+                            onChange={(e) => setSettings((s) => ({ ...s, smtpPass: e.target.value }))}
+                            placeholder="••••••••"
+                        />
                     </Field>
                     <Field label="Email pengirim (From)">
                         <Input

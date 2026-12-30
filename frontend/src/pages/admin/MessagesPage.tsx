@@ -185,11 +185,11 @@ export default function MessagesPage() {
         setResolvingId(messageId);
         try {
             await api.put(`/api/messages/${messageId}/resolve`, { status });
-            toast.success(status === 'APPROVED' ? 'Sanggahan disetujui' : 'Sanggahan ditolak');
+            toast.success(status === 'APPROVED' ? 'Banding disetujui' : 'Banding ditolak');
             loadMessages();
         } catch (error: unknown) {
             const err = error as { response?: { data?: { error?: string } } };
-            toast.error(err.response?.data?.error || 'Gagal memproses sanggahan');
+            toast.error(err.response?.data?.error || 'Gagal memproses banding');
         } finally {
             setResolvingId(null);
         }
@@ -207,7 +207,7 @@ export default function MessagesPage() {
     const typeBadge = (type: string) => {
         if (type === 'COMPLAINT') return <Badge variant="danger">Keluhan</Badge>;
         if (type === 'CANCELLATION') return <Badge variant="warning">Pembatalan</Badge>;
-        if (type === 'APPEAL') return <Badge variant="info">Sanggahan</Badge>;
+        if (type === 'APPEAL') return <Badge variant="info">Banding</Badge>;
         return <Badge variant="neutral">{type}</Badge>;
     };
 
@@ -222,8 +222,8 @@ export default function MessagesPage() {
     return (
         <div className="space-y-4">
             <PageHeader
-                title="Pesan & sanggahan"
-                subtitle="Keluhan makanan, alasan pembatalan, dan pengajuan sanggahan no-show"
+                title="Pesan & banding"
+                subtitle="Keluhan makanan, alasan pembatalan, dan pengajuan banding no-show"
                 actions={
                     <>
                         <Button
@@ -264,7 +264,7 @@ export default function MessagesPage() {
                     valueColor="#b45309"
                 />
                 <StatTile
-                    label="Sanggahan (halaman ini)"
+                    label="Banding (halaman ini)"
                     value={messages.filter((m) => m.type === 'APPEAL').length}
                     color="#2563eb"
                     valueColor="#1d4ed8"
@@ -284,13 +284,13 @@ export default function MessagesPage() {
                         className="h-9 px-3 rounded-[9px] border border-[#e7e5e4] bg-[#fff] text-[13px] text-[#1c1917]"
                     >
                         <option value="">Semua tipe</option>
-                        <option value="APPEAL">Sanggahan</option>
+                        <option value="APPEAL">Banding</option>
                         <option value="COMPLAINT">Keluhan</option>
                         <option value="CANCELLATION">Pembatalan</option>
                     </select>
 
                     <select
-                        aria-label="Filter status sanggahan"
+                        aria-label="Filter status banding"
                         value={statusFilter}
                         onChange={(e) => {
                             setStatusFilter(e.target.value);
@@ -447,7 +447,7 @@ export default function MessagesPage() {
                                                                 variant="secondary"
                                                                 loading={resolvingId === msg.id}
                                                                 onClick={() => handleResolve(msg.id, 'APPROVED')}
-                                                                aria-label={`Setujui sanggahan ${msg.user.name}`}
+                                                                aria-label={`Setujui banding ${msg.user.name}`}
                                                             >
                                                                 <ShieldCheck className="w-3.5 h-3.5 text-[#15803d]" />
                                                             </Button>
@@ -456,7 +456,7 @@ export default function MessagesPage() {
                                                                 variant="secondary"
                                                                 loading={resolvingId === msg.id}
                                                                 onClick={() => handleResolve(msg.id, 'REJECTED')}
-                                                                aria-label={`Tolak sanggahan ${msg.user.name}`}
+                                                                aria-label={`Tolak banding ${msg.user.name}`}
                                                             >
                                                                 <ShieldX className="w-3.5 h-3.5 text-[#b91c1c]" />
                                                             </Button>
@@ -498,13 +498,13 @@ export default function MessagesPage() {
             <Modal
                 open={Boolean(previewPhoto)}
                 onClose={() => setPreviewPhoto(null)}
-                title="Bukti foto sanggahan"
+                title="Bukti foto banding"
                 size="lg"
             >
                 {previewPhoto && (
                     <img
                         src={previewPhoto}
-                        alt="Bukti Sanggahan"
+                        alt="Bukti Banding"
                         className="w-full max-h-[65vh] object-contain rounded-[10px]"
                     />
                 )}
@@ -520,7 +520,7 @@ export default function MessagesPage() {
                             ? 'Keluhan'
                             : detailMessage.type === 'CANCELLATION'
                                 ? 'Pembatalan'
-                                : 'Sanggahan'
+                                : 'Banding'
                         }`
                         : ''
                 }
@@ -545,7 +545,7 @@ export default function MessagesPage() {
                                         setDetailMessage(null);
                                     }}
                                 >
-                                    Setujui sanggahan
+                                    Setujui banding
                                 </Button>
                             </>
                         )}

@@ -548,6 +548,15 @@ export function BulkResetPasswordModal({
                             </button>
                         </div>
 
+                        {passwordMode === 'unique' && (preview?.eligibleCount ?? 0) > 500 && (
+                            <div className="mt-2.5 flex items-start gap-2 px-3 py-2 rounded-[9px] bg-[#fffbeb] border border-[#fde68a] text-[12px] text-[#92400e]">
+                                <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" aria-hidden="true" />
+                                <span>
+                                    Mode <b>Unik Otomatis</b> untuk {preview!.eligibleCount} pengguna membutuhkan waktu lebih lama (sekitar 1–3 menit). Jangan tutup halaman hingga proses selesai dan Excel terunduh.
+                                </span>
+                            </div>
+                        )}
+
                         {passwordMode === 'uniform' && (
                             <div className="mt-3">
                                 <Field label="Password sementara baru" required hint="Minimal 6 karakter. Pengguna wajib ganti saat login.">

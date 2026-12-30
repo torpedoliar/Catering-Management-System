@@ -487,10 +487,10 @@ export default function HistoryPage() {
                                                 }
                                             >
                                                 {appeal.status === 'APPROVED'
-                                                    ? 'Sanggah diterima'
+                                                    ? 'Banding diterima'
                                                     : appeal.status === 'REJECTED'
-                                                        ? 'Sanggah ditolak'
-                                                        : 'Sanggah diproses'}
+                                                        ? 'Banding ditolak'
+                                                        : 'Banding diproses'}
                                             </Badge>
                                         )}
                                         <OrderStatusBadge status={order.status} />
@@ -530,7 +530,7 @@ export default function HistoryPage() {
                                                     }}
                                                     className="text-[13px] font-semibold text-[#b45309] hover:text-[#92400e] bg-transparent border-0 cursor-pointer p-1"
                                                 >
-                                                    Ajukan sanggahan
+                                                    Ajukan banding
                                                 </button>
                                             )}
                                             {order.status === 'PICKED_UP' && (
@@ -711,7 +711,7 @@ export default function HistoryPage() {
                                 return (
                                     <div className="flex items-center gap-2.5 p-3 rounded-[10px] bg-[#dcfce7] text-[#166534] text-[13px]">
                                         <ShieldCheck className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
-                                        <span>Sanggahan disetujui oleh <b>{appeal.resolvedBy}</b>.</span>
+                                        <span>Banding disetujui oleh <b>{appeal.resolvedBy}</b>.</span>
                                     </div>
                                 );
                             }
@@ -719,7 +719,7 @@ export default function HistoryPage() {
                                 return (
                                     <div className="flex items-center gap-2.5 p-3 rounded-[10px] bg-[#fee2e2] text-[#991b1b] text-[13px]">
                                         <ShieldX className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
-                                        <span>Sanggahan ditolak oleh <b>{appeal.resolvedBy}</b>.</span>
+                                        <span>Banding ditolak oleh <b>{appeal.resolvedBy}</b>.</span>
                                     </div>
                                 );
                             }
@@ -727,7 +727,7 @@ export default function HistoryPage() {
                                 return (
                                     <div className="flex items-center gap-2.5 p-3 rounded-[10px] bg-[#fef3c7] text-[#92400e] text-[13px]">
                                         <ShieldAlert className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
-                                        <span>Sanggahan sedang menunggu persetujuan admin.</span>
+                                        <span>Banding sedang menunggu persetujuan admin.</span>
                                     </div>
                                 );
                             }
@@ -735,7 +735,7 @@ export default function HistoryPage() {
                                 return (
                                     <div className="flex items-center gap-2.5 p-3 rounded-[10px] bg-[#f5f5f4] text-[#57534e] text-[13px]">
                                         <Clock className="w-4 h-4 flex-shrink-0" aria-hidden="true" />
-                                        <span>Waktu pengajuan sanggahan (7 hari) telah habis.</span>
+                                        <span>Waktu pengajuan banding (7 hari) telah habis.</span>
                                     </div>
                                 );
                             }
@@ -750,7 +750,7 @@ export default function HistoryPage() {
                                         setShowAppealModal(true);
                                     }}
                                 >
-                                    Ajukan sanggahan
+                                    Ajukan banding
                                 </Button>
                             );
                         })()}
@@ -1091,7 +1091,7 @@ export default function HistoryPage() {
             <Modal
                 open={showAppealModal && !!orderToAppeal}
                 onClose={() => setShowAppealModal(false)}
-                title="Ajukan sanggahan"
+                title="Ajukan banding"
                 description={
                     orderToAppeal
                         ? `${formatOrderDate(orderToAppeal.orderDate)} · ${orderToAppeal.shift.name}`
@@ -1125,7 +1125,7 @@ export default function HistoryPage() {
                                     await api.post('/api/messages/appeal', formData, {
                                         headers: { 'Content-Type': 'multipart/form-data' },
                                     });
-                                    toast.success('Sanggahan berhasil diajukan');
+                                    toast.success('Banding berhasil diajukan');
                                     setShowAppealModal(false);
                                     setSelectedOrder(null);
                                     setOrderToAppeal(null);
@@ -1134,20 +1134,20 @@ export default function HistoryPage() {
                                     loadOrders();
                                 } catch (error: unknown) {
                                     const err = error as { response?: { data?: { error?: string } } };
-                                    toast.error(err.response?.data?.error || 'Gagal mengajukan sanggahan');
+                                    toast.error(err.response?.data?.error || 'Gagal mengajukan banding');
                                 } finally {
                                     setIsSubmittingAppeal(false);
                                 }
                             }}
                         >
-                            Kirim sanggahan
+                            Kirim banding
                         </Button>
                     </>
                 }
             >
                 <div className="space-y-4">
                     <Textarea
-                        label="Alasan sanggahan"
+                        label="Alasan banding"
                         required
                         value={appealContent}
                         onChange={(e) => setAppealContent(e.target.value)}
