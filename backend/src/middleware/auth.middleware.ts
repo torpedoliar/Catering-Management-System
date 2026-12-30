@@ -47,7 +47,19 @@ export const authMiddleware = async (req: AuthRequest, res: Response, next: Next
             externalId: string;
             role: string;
             vendorId?: string;
+            iat?: number;
         };
+
+        // Force-logout check: if an admin reset this user's password, any
+        // access token issued before the reset is rejected immediately.
+        const { cacheService } = await import('../services/cache.service');
+        const revokedBefore = await cacheService.get<number>(`sessionRevokedBefore:${decoded.id}`);
+        if (typeof revokedBefore === 'number' && (decoded.iat ?? 0) < revokedBefore) {
+            return res.status(401).json({
+                error: 'Sesi Anda telah diakhiri karena password direset. Silakan login kembali.',
+                code: 'SESSION_REVOKED',
+            });
+        }
 
         req.user = {
             ...decoded,

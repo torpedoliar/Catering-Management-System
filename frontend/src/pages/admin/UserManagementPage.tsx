@@ -7,6 +7,7 @@ import {
     Camera,
     X,
     Users,
+    KeyRound,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Webcam from 'react-webcam';
@@ -24,6 +25,7 @@ import {
     RoleBadge,
 } from '../../components/ui';
 import type { DataTableColumn, DataTableFilter, DataTableBulkAction, DataTableRowAction } from '../../components/ui';
+import { BulkResetPasswordModal } from '../../components/admin/BulkResetPasswordModal';
 
 interface User {
     id: string;
@@ -103,10 +105,10 @@ export default function UserManagementPage() {
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [sortKey, setSortKey] = useState<string>('name');
     const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
-    const [bulkActionModal, setBulkActionModal] = useState<'deactivate' | 'reset-strike' | 'reset-password' | null>(null);
+    const [bulkActionModal, setBulkActionModal] = useState<'deactivate' | 'reset-strike' | null>(null);
+    const [bulkResetScope, setBulkResetScope] = useState<'selected' | 'filter' | null>(null);
     const [bulkPassword, setBulkPassword] = useState('');
     const [bulkReason, setBulkReason] = useState('');
-    const [bulkNewPassword, setBulkNewPassword] = useState('');
     const [bulkSubmitting, setBulkSubmitting] = useState(false);
 
     // Edit/Add modal
@@ -419,10 +421,6 @@ export default function UserManagementPage() {
             toast.error('Password admin dan alasan wajib diisi');
             return;
         }
-        if (bulkActionModal === 'reset-password' && !bulkNewPassword) {
-            toast.error('Password baru wajib diisi');
-            return;
-        }
 
         setBulkSubmitting(true);
         let ok = 0;
@@ -436,10 +434,6 @@ export default function UserManagementPage() {
                         adminPassword: bulkPassword,
                         reason: bulkReason.trim(),
                     });
-                } else if (bulkActionModal === 'reset-password') {
-                    await api.post(`/api/users/${id}/reset-password`, {
-                        newPassword: bulkNewPassword,
-                    });
                 }
                 ok++;
             } catch {
@@ -450,7 +444,6 @@ export default function UserManagementPage() {
         setBulkActionModal(null);
         setBulkPassword('');
         setBulkReason('');
-        setBulkNewPassword('');
         setSelectedIds([]);
         toast.success(`${ok} berhasil diproses${fail > 0 ? `, ${fail} gagal` : ''}`);
         loadUsers();
@@ -534,7 +527,7 @@ export default function UserManagementPage() {
         {
             label: 'Reset password',
             variant: 'danger',
-            onClick: () => setBulkActionModal('reset-password'),
+            onClick: () => setBulkResetScope('selected'),
         },
     ];
 
@@ -708,6 +701,14 @@ export default function UserManagementPage() {
                             leftIcon={<Download className="w-3.5 h-3.5" aria-hidden="true" />}
                         >
                             Ekspor
+                        </Button>
+                        <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setBulkResetScope(selectedIds.length > 0 ? 'selected' : 'filter')}
+                            leftIcon={<KeyRound className="w-3.5 h-3.5" aria-hidden="true" />}
+                        >
+                            Reset Massal
                         </Button>
                         <Button
                             variant="primary"
@@ -1178,16 +1179,14 @@ export default function UserManagementPage() {
                 </div>
             </Modal>
 
-            {/* Bulk Action Modal */}
+            {/* Bulk Action Modal (Deactivate / Reset Strike) */}
             <Modal
                 open={Boolean(bulkActionModal)}
                 onClose={() => setBulkActionModal(null)}
                 title={
                     bulkActionModal === 'deactivate'
                         ? `Nonaktifkan ${selectedIds.length} pengguna?`
-                        : bulkActionModal === 'reset-strike'
-                            ? `Reset strike ${selectedIds.length} pengguna`
-                            : `Reset password ${selectedIds.length} pengguna`
+                        : `Reset strike ${selectedIds.length} pengguna`
                 }
                 size="md"
                 footer={
@@ -1196,7 +1195,7 @@ export default function UserManagementPage() {
                             Batal
                         </Button>
                         <Button
-                            variant={bulkActionModal === 'reset-password' ? 'danger' : 'primary'}
+                            variant="primary"
                             loading={bulkSubmitting}
                             onClick={handleBulkExecute}
                         >
@@ -1229,18 +1228,26 @@ export default function UserManagementPage() {
                             </Field>
                         </>
                     )}
-                    {bulkActionModal === 'reset-password' && (
-                        <Field label="Password baru untuk semua yang dipilih" required>
-                            <Input
-                                type="password"
-                                value={bulkNewPassword}
-                                onChange={(e) => setBulkNewPassword(e.target.value)}
-                                placeholder="Masukkan password baru"
-                            />
-                        </Field>
-                    )}
                 </div>
             </Modal>
+
+            {/* Bulk Password Reset Modal (Selected rows + Cross-filter + Unique Excel / Uniform) */}
+            <BulkResetPasswordModal
+                open={Boolean(bulkResetScope)}
+                initialScope={bulkResetScope || 'filter'}
+                selectedIds={selectedIds}
+                companies={companies}
+                initialFilters={{
+                    company: filterCompany || undefined,
+                    department: filterDepartment || undefined,
+                    role: filterRole || undefined,
+                }}
+                onClose={() => setBulkResetScope(null)}
+                onSuccess={() => {
+                    setSelectedIds([]);
+                    loadUsers();
+                }}
+            />
         </div>
     );
 }

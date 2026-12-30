@@ -14,6 +14,16 @@ import { validate } from '../middleware/validate.middleware';
 import { createUserSchema, updateUserSchema } from '../utils/validation';
 import { UserWhereFilter, ImportUserData, ImportError } from '../types';
 import { getNow } from '../services/time.service';
+import { cacheService } from '../services/cache.service';
+import {
+    ACCESS_TOKEN_REVOKE_TTL_SEC,
+    BULK_RESET_MAX_USERS,
+    buildBulkResetWhere,
+    buildCredentialsWorkbookBase64,
+    generateTempPassword,
+    partitionSensitiveUsers,
+    runWithConcurrency,
+} from '../utils/passwordReset';
 
 const router = Router();
 // F-6 (Wave 3): fileSize cap. Profile photos are 300x300 webp at ~50KB;
@@ -726,6 +736,297 @@ router.get('/export/template', authMiddleware, adminMiddleware, apiRateLimitMidd
     }
 });
 
+// Preview bulk password reset targets (Admin only)
+router.post('/bulk-reset-password/preview', authMiddleware, adminMiddleware, async (req: AuthRequest, res: Response) => {
+    try {
+        const { scope, userIds, filters } = req.body as {
+            scope?: 'selected' | 'filter';
+            userIds?: string[];
+            filters?: {
+                company?: string;
+                division?: string;
+                department?: string;
+                role?: string;
+                status?: 'active' | 'inactive' | 'all';
+            };
+        };
+
+        if (scope !== 'selected' && scope !== 'filter') {
+            return res.status(400).json({ error: 'Scope target tidak valid' });
+        }
+
+        const where = buildBulkResetWhere({ scope, userIds, filters });
+        if (!where) {
+            return res.json({
+                totalMatched: 0,
+                eligibleCount: 0,
+                excludedSelfCount: 0,
+                excludedAdminCount: 0,
+                exceedsLimit: false,
+                maxLimit: BULK_RESET_MAX_USERS,
+                sample: [],
+            });
+        }
+
+        const matched = await prisma.user.findMany({
+            where,
+            select: {
+                id: true,
+                externalId: true,
+                nik: true,
+                name: true,
+                company: true,
+                division: true,
+                department: true,
+                role: true,
+                isActive: true,
+            },
+            orderBy: { name: 'asc' },
+        });
+
+        const { eligible, excludedSelfCount, excludedAdminCount } = partitionSensitiveUsers(
+            matched,
+            req.user!.id
+        );
+
+        res.json({
+            totalMatched: matched.length,
+            eligibleCount: eligible.length,
+            excludedSelfCount,
+            excludedAdminCount,
+            exceedsLimit: eligible.length > BULK_RESET_MAX_USERS,
+            maxLimit: BULK_RESET_MAX_USERS,
+            sample: eligible.slice(0, 8),
+        });
+    } catch (error) {
+        console.error('Bulk reset password preview error:', error);
+        res.status(500).json({ error: 'Gagal memuat pratinjau target reset password' });
+    }
+});
+
+// Execute bulk password reset (Admin only)
+router.post(
+    '/bulk-reset-password',
+    authMiddleware,
+    adminMiddleware,
+    apiRateLimitMiddleware('bulk-reset-password'),
+    async (req: AuthRequest, res: Response) => {
+        const context = getRequestContext(req);
+        try {
+            const {
+                scope,
+                userIds,
+                filters,
+                passwordMode,
+                newPassword,
+                adminPassword,
+                reason,
+            } = req.body as {
+                scope?: 'selected' | 'filter';
+                userIds?: string[];
+                filters?: {
+                    company?: string;
+                    division?: string;
+                    department?: string;
+                    role?: string;
+                    status?: 'active' | 'inactive' | 'all';
+                };
+                passwordMode?: 'uniform' | 'unique';
+                newPassword?: string;
+                adminPassword?: string;
+                reason?: string;
+            };
+
+            if (scope !== 'selected' && scope !== 'filter') {
+                return res.status(400).json({ error: 'Scope target tidak valid' });
+            }
+            if (passwordMode !== 'uniform' && passwordMode !== 'unique') {
+                return res.status(400).json({ error: 'Mode password harus uniform atau unique' });
+            }
+            if (!adminPassword || typeof adminPassword !== 'string') {
+                return res.status(400).json({ error: 'Password admin wajib diisi untuk konfirmasi' });
+            }
+            const cleanReason = typeof reason === 'string' ? reason.trim() : '';
+            if (cleanReason.length < 5) {
+                return res.status(400).json({ error: 'Alasan reset massal minimal 5 karakter' });
+            }
+            if (passwordMode === 'uniform') {
+                if (!newPassword || typeof newPassword !== 'string' || newPassword.length < 6) {
+                    return res.status(400).json({ error: 'Password baru minimal 6 karakter' });
+                }
+            }
+
+            // Verify admin password
+            const admin = await prisma.user.findUnique({
+                where: { id: req.user!.id },
+                select: { id: true, name: true, password: true },
+            });
+            if (!admin || !(await bcrypt.compare(adminPassword, admin.password))) {
+                return res.status(403).json({ error: 'Password admin salah' });
+            }
+
+            const where = buildBulkResetWhere({ scope, userIds, filters });
+            if (!where) {
+                return res.status(400).json({ error: 'Tidak ada target pengguna yang dipilih' });
+            }
+
+            const matched = await prisma.user.findMany({
+                where,
+                select: {
+                    id: true,
+                    externalId: true,
+                    nik: true,
+                    name: true,
+                    company: true,
+                    division: true,
+                    department: true,
+                    role: true,
+                    isActive: true,
+                },
+                orderBy: { name: 'asc' },
+            });
+
+            const { eligible, excludedSelfCount, excludedAdminCount } = partitionSensitiveUsers(
+                matched,
+                req.user!.id
+            );
+
+            if (eligible.length === 0) {
+                return res.status(400).json({
+                    error: 'Tidak ada pengguna yang memenuhi syarat untuk direset (akun Anda sendiri & akun ADMIN dikecualikan).',
+                });
+            }
+
+            if (eligible.length > BULK_RESET_MAX_USERS) {
+                return res.status(400).json({
+                    error: `Target melebihi batas maksimal ${BULK_RESET_MAX_USERS} pengguna per batch (${eligible.length} ditemukan). Persempit filter terlebih dahulu.`,
+                });
+            }
+
+            const eligibleIds = eligible.map((u) => u.id);
+            const now = getNow();
+            const revokedBeforeSec = Math.floor(Date.now() / 1000);
+            let excelBase64: string | undefined;
+            let excelFilename: string | undefined;
+
+            if (passwordMode === 'uniform') {
+                const hashedPassword = await bcrypt.hash(newPassword!, 10);
+                await prisma.user.updateMany({
+                    where: { id: { in: eligibleIds } },
+                    data: {
+                        password: hashedPassword,
+                        mustChangePassword: true,
+                    },
+                });
+            } else {
+                // Generate unique CSPRNG password per user & hash with bounded concurrency
+                const generated = await runWithConcurrency(eligible, 10, async (u) => {
+                    const tempPassword = generateTempPassword(8);
+                    const hashedPassword = await bcrypt.hash(tempPassword, 10);
+                    return { user: u, tempPassword, hashedPassword };
+                });
+
+                // Commit in chunks of 50 to keep DB transactions short
+                const CHUNK_SIZE = 50;
+                for (let i = 0; i < generated.length; i += CHUNK_SIZE) {
+                    const chunk = generated.slice(i, i + CHUNK_SIZE);
+                    await prisma.$transaction(
+                        chunk.map((item) =>
+                            prisma.user.update({
+                                where: { id: item.user.id },
+                                data: {
+                                    password: item.hashedPassword,
+                                    mustChangePassword: true,
+                                },
+                            })
+                        )
+                    );
+                }
+
+                const stamp = now.toISOString().replace(/[-:T]/g, '').slice(0, 12);
+                const workbook = await buildCredentialsWorkbookBase64(
+                    generated.map((g) => ({
+                        externalId: g.user.externalId,
+                        nik: g.user.nik,
+                        name: g.user.name,
+                        company: g.user.company,
+                        division: g.user.division,
+                        department: g.user.department,
+                        role: g.user.role,
+                        tempPassword: g.tempPassword,
+                    })),
+                    stamp
+                );
+                excelBase64 = workbook.excelBase64;
+                excelFilename = workbook.excelFilename;
+            }
+
+            // Revoke all active refresh tokens for affected users
+            await prisma.refreshToken.updateMany({
+                where: {
+                    userId: { in: eligibleIds },
+                    isRevoked: false,
+                },
+                data: {
+                    isRevoked: true,
+                    revokedReason: 'BULK_PASSWORD_RESET',
+                },
+            });
+
+            // Immediately invalidate mustChangePassword cache and active access tokens
+            await runWithConcurrency(eligibleIds, 20, async (uid) => {
+                await Promise.all([
+                    cacheService.delete(`mustChangePassword:${uid}`),
+                    cacheService.set(`sessionRevokedBefore:${uid}`, revokedBeforeSec, {
+                        ttl: ACCESS_TOKEN_REVOKE_TTL_SEC,
+                    }),
+                ]);
+            });
+
+            // Single batch audit log (never stores any plaintext password)
+            await logUserManagement(
+                'UPDATE',
+                req.user || null,
+                { id: req.user!.id, name: `Bulk Reset (${eligible.length} users)`, externalId: 'BULK' },
+                context,
+                {
+                    metadata: {
+                        action: 'BULK_PASSWORD_RESET_BY_ADMIN',
+                        scope,
+                        filters: scope === 'filter' ? filters || {} : undefined,
+                        passwordMode,
+                        reason: cleanReason,
+                        totalMatched: matched.length,
+                        resetCount: eligible.length,
+                        excludedSelfCount,
+                        excludedAdminCount,
+                        targetUserIds: eligibleIds,
+                        requiresChange: true,
+                        sessionsRevoked: true,
+                    },
+                }
+            );
+
+            res.json({
+                message: `Berhasil mereset password ${eligible.length} pengguna`,
+                summary: {
+                    totalMatched: matched.length,
+                    resetCount: eligible.length,
+                    excludedSelfCount,
+                    excludedAdminCount,
+                    passwordMode,
+                    requiresChange: true,
+                    sessionsRevoked: true,
+                },
+                ...(excelBase64 ? { excelBase64, excelFilename } : {}),
+            });
+        } catch (error) {
+            console.error('Bulk reset password error:', error);
+            res.status(500).json({ error: 'Gagal melakukan reset password massal' });
+        }
+    }
+);
+
 // Reset user password (Admin only)
 router.post('/:id/reset-password', authMiddleware, adminMiddleware, async (req: AuthRequest, res: Response) => {
     const context = getRequestContext(req);
@@ -753,12 +1054,20 @@ router.post('/:id/reset-password', authMiddleware, adminMiddleware, async (req: 
             },
         });
 
-        // A-4: invalidate the passwordChangeGuard cache so the change
-        // takes effect immediately instead of waiting up to 60s for the
-        // cached 'false' to expire. The cache key pattern is shared with
-        // auth.middleware.ts:118.
-        const { cacheService } = await import('../services/cache.service');
-        await cacheService.delete(`mustChangePassword:${user.id}`);
+        // Revoke active refresh tokens + reject active access tokens + clear guard cache
+        await prisma.refreshToken.updateMany({
+            where: { userId: user.id, isRevoked: false },
+            data: {
+                isRevoked: true,
+                revokedReason: 'PASSWORD_RESET_BY_ADMIN',
+            },
+        });
+        await Promise.all([
+            cacheService.delete(`mustChangePassword:${user.id}`),
+            cacheService.set(`sessionRevokedBefore:${user.id}`, Math.floor(Date.now() / 1000), {
+                ttl: ACCESS_TOKEN_REVOKE_TTL_SEC,
+            }),
+        ]);
 
         // Log audit for password reset by admin
         await logUserManagement('UPDATE', req.user || null, user, context, {
